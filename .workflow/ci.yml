@@ -4,25 +4,33 @@ displayName: 编译与测试
 triggers:
   push:
     branches:
-      precise:
+      prefix:
         - main
         - master
 stages:
-  - stage: verify
-    name: verify
+  - name: test
     displayName: 编译与测试
-    strategy: fast
-    trigger: auto
     steps:
-      - step: build@golang
-        name: go_check
-        displayName: 格式检查、静态检查、测试与编译
-        golangVersion: '1.21'
-        commands:
-          - 'go env -w GOPROXY=https://goproxy.cn,direct'
-          - 'set -e'
-          - 'unformatted="$(gofmt -l .)"'
-          - 'if [ -n "$unformatted" ]; then echo "以下文件未按 gofmt 格式化：$unformatted"; exit 1; fi'
-          - 'go vet ./...'
-          - 'go test -v ./...'
-          - 'CGO_ENABLED=0 go build -trimpath -o /tmp/mailcas .'
+      - name: setup-go
+        displayName: 安装 Go 1.21
+        uses: setup-go
+        with:
+          go-version: "1.21"
+      - name: gofmt
+        displayName: 格式检查
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "未格式化文件：$unformatted"
+            exit 1
+          fi
+      - name: vet
+        displayName: 静态检查
+        run: go vet ./...
+      - name: test
+        displayName: 单元测试
+        run: go test -v ./...
+      - name: build
+        displayName: 编译
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o /tmp/mailcas .
