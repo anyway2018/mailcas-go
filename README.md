@@ -1,5 +1,7 @@
 # mailcas-go
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 配置驱动的 **CAS → 腾讯企业邮** 单点登录网关（Go 标准库实现）。
 
 > 用户点击单点链接 → 校验学校 CAS 2.0 登录态拿到工号 → 按配置查询企业微信通讯录取「企业邮箱」`biz_mail` → 换取腾讯企业邮一次性免密链接 → 302 跳转进邮箱。
@@ -97,3 +99,7 @@ mailcas-go/
 - 上线前轮换从旧服务器拷贝出的全部密钥（企业微信自建应用 secret、企业邮 login_secret）。
 - CAS 的 `service` URL（即 `PUBLIC_BASE_URL + LOGIN_PATH`）需在 CAS 服务端登记为可信；`CAS_BASE_URL`、`CAS_LOGIN_PATH`、`CAS_VALIDATE_PATH` 务必与本校 CAS 实际部署一致。
 - `/metrics` 建议用 Nginx 拒绝外网访问，仅对内网监控开放。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE) 开源，可自由使用、修改、商用与再分发，仅需保留版权声明。欢迎学校、集成商直接部署，也欢迎提交 issue 与 PR。
