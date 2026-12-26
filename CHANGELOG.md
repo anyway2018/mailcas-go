@@ -1,5 +1,11 @@
 # 变更记录
 
+## v3.2.2 — 修复配置校验 fail-fast 盲区 + CI 验证闭环
+
+- **修复 `LOGIN_PATH` 无斜杠输入被静默纠正**：`loadConfig()` 在加载时即对 `LOGIN_PATH` / `CAS_LOGIN_PATH` / `CAS_VALIDATE_PATH` 调用 `normalizePath` 自动补斜杠，导致后续路径校验读到的已是规范化后的值，`LOGIN_PATH=login` 这类非法输入被静默纠正成 `/login`、绕过 fail-fast。改为校验原始环境变量值，将「校验」与「规范化」分离，恢复 fail-fast 语义。
+- **CI 验证闭环**：新增 Gitee Go 流水线（`.workflow/ci.yml`，`step: build@golang` 语法），在远端完成 `gofmt` / `go vet` / `go test` / `go build` 的实测验证，抓出上述静态审查未暴露的 bug；所有单元测试通过。
+- 补充 `.gitattributes`（统一 LF 换行符）与 `.gitignore`（排除 `.workbuddy/`）。
+
 ## v3.2.1 — 消除包级可变状态与启动错误处理规范化
 
 - **API 基址改为依赖注入**：删除 `wecomAPIBase` / `exmailAPIBase` 两个包级可变全局变量，改为常量 `defaultWecomAPIBase` / `defaultExmailAPIBase`，通过 `wecomResolver.apiBase` / `exmailClient.apiBase` 字段注入。消除「将来测试加 `t.Parallel()` 会触发数据竞争」的技术债；`exmailClient` 结构体同时封装企业邮的 client / cfg / cache 依赖。
