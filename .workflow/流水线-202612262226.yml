@@ -1,0 +1,36 @@
+version: '1.0'
+name: mailcas-ci
+displayName: 编译与测试
+triggers:
+  push:
+    branches:
+      prefix:
+        - main
+        - master
+stages:
+  - name: test
+    displayName: 编译与测试
+    steps:
+      - name: setup-go
+        displayName: 安装 Go 1.21
+        uses: setup-go
+        with:
+          go-version: "1.21"
+      - name: gofmt
+        displayName: 格式检查
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "未格式化文件：$unformatted"
+            exit 1
+          fi
+      - name: vet
+        displayName: 静态检查
+        run: go vet ./...
+      - name: test
+        displayName: 单元测试
+        run: go test -v ./...
+      - name: build
+        displayName: 编译
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o /tmp/mailcas .
