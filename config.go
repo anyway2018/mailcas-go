@@ -113,11 +113,14 @@ func loadConfig() (*Config, error) {
 		}
 	}
 
-	// 路径校验
+	// 路径校验：三个路径项必须以 / 开头。
+	// 注意：loadConfig 顶部已对它们做过 normalizePath（会自动补斜杠），
+	// 因此这里必须校验「原始环境变量值」而非规范化后的值，否则像
+	// LOGIN_PATH=login 这样的非法输入会被静默纠正成 /login，绕过 fail-fast。
 	for name, val := range map[string]string{
-		"LOGIN_PATH":        cfg.LoginPath,
-		"CAS_LOGIN_PATH":    cfg.CASLoginPath,
-		"CAS_VALIDATE_PATH": cfg.CASValidatePath,
+		"LOGIN_PATH":        getEnv("LOGIN_PATH", "/login"),
+		"CAS_LOGIN_PATH":    getEnv("CAS_LOGIN_PATH", "/login"),
+		"CAS_VALIDATE_PATH": getEnv("CAS_VALIDATE_PATH", "/serviceValidate"),
 	} {
 		if !strings.HasPrefix(val, "/") {
 			return nil, fmt.Errorf("%s 必须以 / 开头", name)
