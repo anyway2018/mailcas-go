@@ -73,10 +73,15 @@ mailcas-go/
 ├── Dockerfile            # 多阶段构建，静态二进制，版本注入
 ├── docker-compose.yml    # 单实例编排 + 安全加固
 ├── .env.example          # 配置模板（每校复制一份 .env）
-├── .github/workflows/ci.yml  # CI：vet / test / build / docker build
+├── .github/workflows/ci.yml  # GitHub Actions CI：vet / test / build / docker build
+├── .workflow/ci.yml      # Gitee Go CI：gofmt / vet / test / build
 ├── go.mod
 ├── README.md             # 本文件
 ├── CHANGELOG.md          # 版本变更记录
+├── LICENSE               # MIT 许可证
+├── CONTRIBUTING.md       # 贡献指南
+├── SECURITY.md           # 安全漏洞报告策略
+├── CODE_OF_CONDUCT.md    # 贡献者行为准则
 └── docs/
     ├── 00-配置参考.md          # 全部配置项、校验规则、映射扩展方式
     ├── 01-开发指南.md          # 代码结构、业务流程、本地运行与测试
@@ -92,6 +97,8 @@ mailcas-go/
 - [部署指南](docs/02-部署指南.md) — 环境准备、凭据获取、Docker/Nginx 配置、升级回滚
 - [接入验收清单](docs/03-接入验收清单.md) — 上线前检查清单与端到端验收用例
 - [运维与故障排查](docs/04-运维与故障排查.md) — 日常维护、监控指标、告警、错误码速查
+- [贡献指南](CONTRIBUTING.md) — 如何参与开发、提交规范与代码约定
+- [安全策略](SECURITY.md) — 安全漏洞报告渠道与已知安全基线
 
 ## 安全提示
 
