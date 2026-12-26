@@ -1,6 +1,8 @@
 # mailcas-go
 
+[![Go Version](https://img.shields.io/badge/Go-1.21%2B-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 配置驱动的 **CAS → 腾讯企业邮** 单点登录网关（Go 标准库实现）。
 
