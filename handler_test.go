@@ -140,11 +140,14 @@ func TestHealthz(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 	srv.handleHealthz(rec, req)
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "ok" {
-		t.Fatalf("healthz 异常: code=%d body=%q", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
+		t.Fatalf("healthz 异常: code=%d body=%q (期望 \"ok\\n\")", rec.Code, rec.Body.String())
 	}
-	if rec.Header().Get("Cache-Control") == "" {
-		t.Fatal("healthz 缺少 Cache-Control 头")
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("healthz Cache-Control=%q, 期望 no-store", cc)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+		t.Fatalf("healthz Content-Type=%q, 期望 text/plain; charset=utf-8", ct)
 	}
 }
 

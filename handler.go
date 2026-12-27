@@ -123,5 +123,7 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("ok"))
+	// 末尾带换行：交互式 curl /healthz 时输出单独成行，
+	// 不会与 shell 提示符粘连导致误判为「无返回」。
+	_, _ = w.Write([]byte("ok\n"))
 }

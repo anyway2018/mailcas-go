@@ -1,5 +1,10 @@
 # 变更记录
 
+## v3.2.5 — `/healthz` 响应补换行，消除探活误判
+
+- **【体验】`/healthz` 响应由 `ok` 改为 `ok\n`**：原响应无换行符，交互式执行 `curl http://127.0.0.1:8080/healthz` 时输出与 shell 提示符粘连在同一行，容易被误判为「无返回」。补末尾换行后输出单独成行，HTTP 状态码、响应头与 `Content-Length` 语义不变，容器健康检查与文档约定不受影响。
+- `TestHealthz` 断言收紧：精确校验 body 为 `"ok\n"`，并断言 `Cache-Control: no-store` 与 `Content-Type: text/plain; charset=utf-8` 的具体值（原仅判非空）。
+
 ## v3.2.4 — 修复 token 并发惊群与嵌套 URL 泄密 + 测试体系加固
 
 - **【安全】修复嵌套 `url.Error` 导致内层 URL 泄密**：v3.2.3 的 `sanitizeReqErr` 只脱敏最外层 `*url.Error`，而 `http.Client` 失败时常返回多层嵌套（`Get "外层": Get "内层": dial tcp ...`），内层 URL 仍完整携带 `ticket` / `access_token`。改为递归脱敏内层 `*url.Error`。该缺陷由本轮新增的 `TestValidateCASTicketNoTicketLeak` 实际捕获。
