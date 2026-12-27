@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# healthcheck.sh — 巡检容器状态、健康检查与运行版本
+# 用法：./scripts/healthcheck.sh
+# 可用环境变量：HEALTH_URL、HEALTH_TIMEOUT 覆盖默认值
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8080/healthz}"
+METRICS_URL="${METRICS_URL:-http://127.0.0.1:8080/metrics}"
+HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-10}"
+
+echo "==> 项目目录：$ROOT_DIR"
+command -v docker >/dev/null 2>&1 || { echo "✗ 未安装 docker" >&2; exit 1; }
+command -v curl >/dev/null 2>&1 || { echo "✗ 未安装 curl" >&2; exit 1; }
+
+FAILED=0
+
+# 1. 容器运行状态
+echo "==> 容器状态："
+docker compose ps
+RUNNING="$(docker inspect -f '{{.State.Running}}' mailcas-go 2>/dev/null || echo false)"
+if [ "$RUNNING" != "true" ]; then
+  echo "✗ 容器 mailcas-go 未处于 running 状态" >&2
+  FAILED=1
+fi
+
+# 2. /healthz 探活
+echo "==> 健康检查 $HEALTH_URL ..."
+BODY=""
+i=0
+until [ "$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null | tr -d '\r\n')" = "ok" ]; do
+  i=$((i + 1))
+  if [ "$i" -ge "$HEALTH_TIMEOUT" ]; then
+    echo "✗ /healthz 未返回 ok（超时或未就绪）" >&2
+    FAILED=1
+    break
+  fi
+  sleep 1
+done
+if [ "$FAILED" -eq 0 ]; then
+  echo "✓ /healthz -> ok"
+fi
+
+# 3. 运行版本
+echo "==> 运行版本（/metrics）："
+if ! curl -fsS --max-time 3 "$METRICS_URL" 2>/dev/null | grep mailcas_build_info; then
+  echo "✗ 无法读取 /metrics 的 mailcas_build_info" >&2
+  FAILED=1
+fi
+
+# 4. .env 权限提醒
+if [ -f .env ]; then
+  PERM="$(stat -c '%a' .env 2>/dev/null || echo unknown)"
+  if [ "$PERM" != "600" ]; then
+    echo "! 安全提醒：.env 权限为 $PERM，建议 chmod 600 .env"
+  fi
+fi
+
+if [ "$FAILED" -ne 0 ]; then
+  echo "==> 最近日志："
+  docker compose logs --tail=30 >&2 || true
+  echo "✗ 巡检未通过" >&2
+  exit 1
+fi
+echo "✓ 巡检全部通过"
