@@ -92,7 +92,7 @@ func main() {
 
 	select {
 	case err := <-errCh:
-		// 启动失败（如端口被占用）：记录后以非零码退出
+		// 运行期 Serve 异常退出（端口占用已在前面 net.Listen 处直接报错退出，不会走到这里）
 		logger.Error("HTTP 服务异常退出", "err", err)
 		os.Exit(1)
 	case <-quit:

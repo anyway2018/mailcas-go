@@ -53,8 +53,12 @@ func (r *wecomResolver) Resolve(ctx context.Context, identity string) (MailInfo,
 
 // lookupMail 按 userid 查询成员邮箱，遇 token 失效自动刷新重试一次。
 func (r *wecomResolver) lookupMail(ctx context.Context, userID string) (string, int, error) {
+	var stale string // 上一轮被上游拒绝的 token；非空表示要求换取「不同于它」的新 token
+	var lastErr error
+	retried := false
+
 	for attempt := 0; attempt < 2; attempt++ {
-		token, err := r.accessToken(ctx, attempt > 0)
+		token, err := r.accessToken(ctx, stale)
 		if err != nil {
 			return "", 0, err
 		}
@@ -66,32 +70,52 @@ func (r *wecomResolver) lookupMail(ctx context.Context, userID string) (string, 
 		if err := getJSON(ctx, r.client, u, &resp); err != nil {
 			return "", 0, fmt.Errorf("企业微信 user/get: %w", err)
 		}
-		// token 无效/过期：清缓存并重试一次
+		if resp.ErrCode == 0 {
+			mail := resp.BizMail
+			if r.mailField == "email" {
+				mail = resp.Email
+			}
+			if strings.TrimSpace(mail) == "" {
+				return "", resp.ErrCode, fmt.Errorf("成员 %s 未设置 %s 字段", userID, r.mailField)
+			}
+			return mail, resp.Status, nil
+		}
+
+		lastErr = fmt.Errorf("企业微信 user/get 失败 errcode=%d errmsg=%s（%s）",
+			resp.ErrCode, resp.ErrMsg, wecomErrHint(resp.ErrCode))
+
+		// token 无效/过期：记下被拒绝的 token，下一轮要求换取不同的新 token。
+		// 并发场景下其他 goroutine 可能已经刷新过，accessToken 会据此复用而不重复打上游。
 		if isTokenExpired(resp.ErrCode) && attempt == 0 {
-			r.cache.invalidate()
+			stale = token
+			retried = true
 			continue
 		}
-		if resp.ErrCode != 0 {
-			return "", resp.ErrCode, fmt.Errorf("企业微信 user/get 失败 errcode=%d errmsg=%s（%s）", resp.ErrCode, resp.ErrMsg, wecomErrHint(resp.ErrCode))
-		}
-		mail := resp.BizMail
-		if r.mailField == "email" {
-			mail = resp.Email
-		}
-		if strings.TrimSpace(mail) == "" {
-			return "", resp.ErrCode, fmt.Errorf("成员 %s 未设置 %s 字段", userID, r.mailField)
-		}
-		return mail, resp.Status, nil
+		break
 	}
-	return "", 0, fmt.Errorf("企业微信 user/get 重试后仍失败")
+
+	// 走到这里只可能是 attempt=1 仍失败（或首次即非 token 类错误）。
+	// 明确告知运维「已重试过」，避免误以为系统还会继续重试。
+	if retried {
+		return "", 0, fmt.Errorf("%w；已自动刷新 token 重试 1 次仍失败", lastErr)
+	}
+	return "", 0, lastErr
 }
 
 // accessToken 获取并缓存企业微信通讯录 access_token。
-// force=true 表示跳过缓存强制刷新（用于 token 失效后的重试）。
+// stale 非空表示调用方手里的 token 已被上游拒绝，需要换取「不同于 stale」的新 token；
+// 为空表示走常规路径，有缓存即用。
+//
 // 通过 lockRefresh 串行化上游 gettoken，配合二次 get 检查收敛并发刷新，
 // 避免 token 失效瞬间高并发请求各自刷 token 造成惊群与限流。
-func (r *wecomResolver) accessToken(ctx context.Context, force bool) (string, error) {
-	if !force {
+//
+// 关键：stale 路径同样必须参与二次检查。旧实现在 force=true 时跳过两次 get，
+// 导致 N 个并发请求同时收到 42001 后全部强制刷新，lockRefresh 只串行化不收敛，
+// 最终打出 N 次真实 gettoken（实测 20 并发 → 20 次）。现在改为比较 token 是否
+// 已变化：首个 goroutine 刷新写入新 token 后，其余 goroutine 发现缓存里的 token
+// 已不等于自己的 stale，直接复用，收敛为 1 次上游调用。
+func (r *wecomResolver) accessToken(ctx context.Context, stale string) (string, error) {
+	if stale == "" {
 		if t := r.cache.get(); t != "" {
 			return t, nil
 		}
@@ -100,11 +124,11 @@ func (r *wecomResolver) accessToken(ctx context.Context, force bool) (string, er
 	unlock := r.cache.lockRefresh()
 	defer unlock()
 
-	// 等待刷新锁期间，其他 goroutine 可能已写入新 token，二次检查直接复用
-	if !force {
-		if t := r.cache.get(); t != "" {
-			return t, nil
-		}
+	// 等待刷新锁期间，其他 goroutine 可能已写入新 token：
+	// 常规路径直接复用；stale 路径仅当缓存 token 已不同于 stale 时复用，
+	// 否则说明还没人刷新成功，本 goroutine 必须去打上游。
+	if t := r.cache.get(); t != "" && t != stale {
+		return t, nil
 	}
 
 	u := buildURL(r.apiBase, "/gettoken", map[string]string{
@@ -148,7 +172,7 @@ func wecomErrHint(errcode int) string {
 	case 60111:
 		return "userid 不存在：请检查 WXWORK_USERID_TEMPLATE 映射是否正确、该成员是否在应用可见范围内"
 	case 40001, 40014, 42001:
-		return "access_token 无效或过期，将自动刷新重试"
+		return "access_token 无效或过期"
 	case 40003:
 		return "无效的 userid，请检查映射模板拼接结果"
 	default:

@@ -35,10 +35,14 @@ type exmailClient struct {
 
 // accessToken 获取并缓存腾讯企业邮 access_token。
 // 注意：企业邮与企业微信通讯录是两个独立的 token 体系，必须使用各自的 secret 分别获取。
-// force=true 表示跳过缓存强制刷新（用于 token 失效后的重试）。
+// stale 非空表示调用方手里的 token 已被上游拒绝，需要换取「不同于 stale」的新 token；
+// 为空表示走常规路径，有缓存即用。
 // 通过 lockRefresh 串行化上游 gettoken，配合二次 get 检查收敛并发刷新。
-func (e *exmailClient) accessToken(ctx context.Context, force bool) (string, error) {
-	if !force {
+//
+// 关键：stale 路径同样必须参与二次检查，否则并发重试会各自打上游造成惊群
+// （详见 wecom.go accessToken 的说明）。
+func (e *exmailClient) accessToken(ctx context.Context, stale string) (string, error) {
+	if stale == "" {
 		if t := e.cache.get(); t != "" {
 			return t, nil
 		}
@@ -47,11 +51,10 @@ func (e *exmailClient) accessToken(ctx context.Context, force bool) (string, err
 	unlock := e.cache.lockRefresh()
 	defer unlock()
 
-	// 等待刷新锁期间，其他 goroutine 可能已写入新 token，二次检查直接复用
-	if !force {
-		if t := e.cache.get(); t != "" {
-			return t, nil
-		}
+	// 等待刷新锁期间，其他 goroutine 可能已写入新 token：
+	// 常规路径直接复用；stale 路径仅当缓存 token 已不同于 stale 时复用。
+	if t := e.cache.get(); t != "" && t != stale {
+		return t, nil
 	}
 
 	u := buildURL(e.apiBase, "/gettoken", map[string]string{
@@ -76,8 +79,12 @@ func (e *exmailClient) accessToken(ctx context.Context, force bool) (string, err
 // getLoginURL 用企业邮箱账号(biz_mail)换取一次性免密登录链接。
 // login_url 一次性有效且有效期短（约 300 秒），不可缓存、不可复用。
 func (e *exmailClient) getLoginURL(ctx context.Context, bizMail string) (string, error) {
+	var stale string // 上一轮被上游拒绝的 token
+	var lastErr error
+	retried := false
+
 	for attempt := 0; attempt < 2; attempt++ {
-		token, err := e.accessToken(ctx, attempt > 0)
+		token, err := e.accessToken(ctx, stale)
 		if err != nil {
 			return "", err
 		}
@@ -89,14 +96,23 @@ func (e *exmailClient) getLoginURL(ctx context.Context, bizMail string) (string,
 		if err := getJSON(ctx, e.client, u, &resp); err != nil {
 			return "", fmt.Errorf("企业邮 get_login_url: %w", err)
 		}
+		if resp.ErrCode == 0 && strings.TrimSpace(resp.LoginURL) != "" {
+			return resp.LoginURL, nil
+		}
+
+		lastErr = fmt.Errorf("企业邮 get_login_url 失败 errcode=%d errmsg=%s", resp.ErrCode, resp.ErrMsg)
+
+		// token 无效/过期：记下被拒绝的 token，下一轮要求换取不同的新 token
 		if isTokenExpired(resp.ErrCode) && attempt == 0 {
-			e.cache.invalidate()
+			stale = token
+			retried = true
 			continue
 		}
-		if resp.ErrCode != 0 || strings.TrimSpace(resp.LoginURL) == "" {
-			return "", fmt.Errorf("企业邮 get_login_url 失败 errcode=%d errmsg=%s", resp.ErrCode, resp.ErrMsg)
-		}
-		return resp.LoginURL, nil
+		break
 	}
-	return "", fmt.Errorf("企业邮 get_login_url 重试后仍失败")
+
+	if retried {
+		return "", fmt.Errorf("%w；已自动刷新 token 重试 1 次仍失败", lastErr)
+	}
+	return "", lastErr
 }

@@ -27,9 +27,11 @@ func testExmailConfig() *Config {
 }
 
 // newExmailClient 用测试 API 基址构造一个 exmailClient。
+// 使用生产同款 newHTTPClient（含超时与 TLS 配置），避免测试验证的是
+// 「无超时的 http.DefaultClient」这一与生产不一致的行为。
 func newExmailClient(apiBase string) *exmailClient {
 	return &exmailClient{
-		client:  http.DefaultClient,
+		client:  newHTTPClient(5 * time.Second),
 		cfg:     testExmailConfig(),
 		cache:   &tokenCache{},
 		apiBase: apiBase,
@@ -115,7 +117,7 @@ func TestExmailTokenErrorNotLeakSecret(t *testing.T) {
 	})
 
 	e := newExmailClient(apiBase)
-	_, err := e.accessToken(context.Background(), false)
+	_, err := e.accessToken(context.Background(), "")
 	if err == nil || !strings.Contains(err.Error(), "40001") {
 		t.Fatalf("应返回含 errcode 的错误: %v", err)
 	}

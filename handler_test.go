@@ -1,12 +1,23 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+// errResolver 是 MailResolver 的测试替身，固定返回错误，
+// 用于驱动 handleLogin 的「映射失败」分支。
+type errResolver struct{ err error }
+
+func (e *errResolver) Resolve(_ context.Context, _ string) (MailInfo, error) {
+	return MailInfo{}, e.err
+}
 
 func TestLoginFlowEndToEnd(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -158,8 +169,155 @@ func TestHealthzMethodNotAllowed(t *testing.T) {
 
 // TestLoginFlowAccountDisabled 验证 status=2(禁用)/5(退出) 的成员被拦截，
 // 不换取一次性登录链接，直接兜底跳转。
+// 旧版注释声称覆盖 2 和 5，实际只硬编码了 2，status=5 分支零覆盖。
 func TestLoginFlowAccountDisabled(t *testing.T) {
-	var loginURLCalled bool
+	for _, status := range []int{2, 5} {
+		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
+			var loginURLCalled bool
+			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/serviceValidate":
+					_, _ = w.Write([]byte(`<serviceResponse><authenticationSuccess><user>24548</user></authenticationSuccess></serviceResponse>`))
+				case "/cgi-bin/gettoken":
+					if r.URL.Query().Get("corpid") == "ww_wecom" {
+						_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_WECOM","expires_in":7200}`))
+					} else {
+						_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
+					}
+				case "/cgi-bin/user/get":
+					_, _ = w.Write([]byte(fmt.Sprintf(
+						`{"errcode":0,"userid":"24548","biz_mail":"shi@example.edu.cn","status":%d}`, status)))
+				case "/cgi-bin/service/get_login_url":
+					loginURLCalled = true
+					_, _ = w.Write([]byte(`{"errcode":0,"login_url":"https://exmail.example.edu.cn/sso?code=ONCE"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer mock.Close()
+
+			apiBase := mock.URL + "/cgi-bin"
+			cfg := &Config{
+				SchoolName:          "example",
+				PublicBaseURL:       "https://mailcas.example.edu.cn",
+				LoginPath:           "/login",
+				CASBaseURL:          mock.URL,
+				CASLoginPath:        "/login",
+				CASValidatePath:     "/serviceValidate",
+				MailResolver:        "wecom",
+				WecomCorpID:         "ww_wecom",
+				WecomSecret:         "s1",
+				WecomUserIDTemplate: "{uid}",
+				WecomMailField:      "biz_mail",
+				ExmailCorpID:        "ww_exmail",
+				ExmailSecret:        "s2",
+				FallbackURL:         "https://mail.example.edu.cn/",
+				HTTPTimeout:         5 * time.Second,
+				TokenCacheSkew:      200 * time.Second,
+			}
+			client := newHTTPClient(cfg.HTTPTimeout)
+			srv := &server{
+				cfg:    cfg,
+				client: client,
+				resolver: &wecomResolver{
+					client:    client,
+					cfg:       cfg,
+					cache:     &tokenCache{},
+					apiBase:   apiBase,
+					userIDTpl: cfg.WecomUserIDTemplate,
+					mailField: cfg.WecomMailField,
+				},
+				exmail: &exmailClient{
+					client:  client,
+					cfg:     cfg,
+					cache:   &tokenCache{},
+					apiBase: apiBase,
+				},
+				metrics: newMetrics(),
+				logger:  newLogger("error"),
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "/login?ticket=ST-OK", nil)
+			rec := httptest.NewRecorder()
+			srv.handleLogin(rec, req)
+
+			if rec.Code != http.StatusFound {
+				t.Fatalf("status=%d 应 302，实际 %d", status, rec.Code)
+			}
+			if loc := rec.Header().Get("Location"); loc != cfg.FallbackURL {
+				t.Fatalf("status=%d 应跳兜底，实际: %s", status, loc)
+			}
+			if loginURLCalled {
+				t.Fatalf("status=%d 不应换取一次性登录链接", status)
+			}
+			// 计入 resolve 失败，且不得计入成功
+			if got := srv.metrics.resolveFail.Load(); got != 1 {
+				t.Errorf("status=%d 应计入 resolveFail=1，实际 %d", status, got)
+			}
+			if got := srv.metrics.success.Load(); got != 0 {
+				t.Errorf("status=%d 不得计入 success，实际 %d", status, got)
+			}
+		})
+	}
+}
+
+// TestLoginFlowResolveFailure 覆盖 handler.go 的 resolve 失败分支（此前零覆盖）：
+// 必须 302 到兜底地址、带 no-store、计入 resolveFail，且绝不暴露 500。
+func TestLoginFlowResolveFailure(t *testing.T) {
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/serviceValidate" {
+			_, _ = w.Write([]byte(`<serviceResponse><authenticationSuccess><user>24548</user></authenticationSuccess></serviceResponse>`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mock.Close()
+
+	cfg := &Config{
+		PublicBaseURL:   "https://mailcas.example.edu.cn",
+		LoginPath:       "/login",
+		CASBaseURL:      mock.URL,
+		CASValidatePath: "/serviceValidate",
+		FallbackURL:     "https://mail.example.edu.cn/",
+		HTTPTimeout:     5 * time.Second,
+		TokenCacheSkew:  200 * time.Second,
+	}
+	client := newHTTPClient(cfg.HTTPTimeout)
+	srv := &server{
+		cfg:      cfg,
+		client:   client,
+		resolver: &errResolver{err: errors.New("通讯录不可用")},
+		exmail:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: mock.URL},
+		metrics:  newMetrics(),
+		logger:   newLogger("error"),
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/login?ticket=ST-OK", nil)
+	rec := httptest.NewRecorder()
+	srv.handleLogin(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("resolve 失败应 302 兜底，绝不暴露 500，实际 %d", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != cfg.FallbackURL {
+		t.Fatalf("应跳兜底地址，实际: %s", loc)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Errorf("兜底跳转必须禁止缓存，实际 Cache-Control=%q", cc)
+	}
+	if got := srv.metrics.resolveFail.Load(); got != 1 {
+		t.Errorf("应计入 resolveFail=1，实际 %d", got)
+	}
+	if got := srv.metrics.success.Load(); got != 0 {
+		t.Errorf("不得计入 success，实际 %d", got)
+	}
+	if got := srv.metrics.casFail.Load(); got != 0 {
+		t.Errorf("CAS 阶段成功，不应计入 casFail，实际 %d", got)
+	}
+}
+
+// TestLoginFlowExmailFailure 覆盖 handler.go 的 get_login_url 失败分支（此前零覆盖）。
+func TestLoginFlowExmailFailure(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/serviceValidate":
@@ -171,10 +329,10 @@ func TestLoginFlowAccountDisabled(t *testing.T) {
 				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
 			}
 		case "/cgi-bin/user/get":
-			_, _ = w.Write([]byte(`{"errcode":0,"userid":"24548","biz_mail":"shi@example.edu.cn","status":2}`))
+			_, _ = w.Write([]byte(`{"errcode":0,"userid":"24548","biz_mail":"shi@example.edu.cn","status":1}`))
 		case "/cgi-bin/service/get_login_url":
-			loginURLCalled = true
-			_, _ = w.Write([]byte(`{"errcode":0,"login_url":"https://exmail.example.edu.cn/sso?code=ONCE"}`))
+			// 企业邮鉴权失败
+			_, _ = w.Write([]byte(`{"errcode":60011,"errmsg":"no privilege"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -182,15 +340,11 @@ func TestLoginFlowAccountDisabled(t *testing.T) {
 	defer mock.Close()
 
 	apiBase := mock.URL + "/cgi-bin"
-
 	cfg := &Config{
-		SchoolName:          "example",
 		PublicBaseURL:       "https://mailcas.example.edu.cn",
 		LoginPath:           "/login",
 		CASBaseURL:          mock.URL,
-		CASLoginPath:        "/login",
 		CASValidatePath:     "/serviceValidate",
-		MailResolver:        "wecom",
 		WecomCorpID:         "ww_wecom",
 		WecomSecret:         "s1",
 		WecomUserIDTemplate: "{uid}",
@@ -206,19 +360,10 @@ func TestLoginFlowAccountDisabled(t *testing.T) {
 		cfg:    cfg,
 		client: client,
 		resolver: &wecomResolver{
-			client:    client,
-			cfg:       cfg,
-			cache:     &tokenCache{},
-			apiBase:   apiBase,
-			userIDTpl: cfg.WecomUserIDTemplate,
-			mailField: cfg.WecomMailField,
+			client: client, cfg: cfg, cache: &tokenCache{},
+			apiBase: apiBase, userIDTpl: cfg.WecomUserIDTemplate, mailField: cfg.WecomMailField,
 		},
-		exmail: &exmailClient{
-			client:  client,
-			cfg:     cfg,
-			cache:   &tokenCache{},
-			apiBase: apiBase,
-		},
+		exmail:  &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
 		metrics: newMetrics(),
 		logger:  newLogger("error"),
 	}
@@ -228,13 +373,19 @@ func TestLoginFlowAccountDisabled(t *testing.T) {
 	srv.handleLogin(rec, req)
 
 	if rec.Code != http.StatusFound {
-		t.Fatalf("禁用账号应 302，实际 %d", rec.Code)
+		t.Fatalf("get_login_url 失败应 302 兜底，绝不暴露 500，实际 %d", rec.Code)
 	}
 	if loc := rec.Header().Get("Location"); loc != cfg.FallbackURL {
-		t.Fatalf("禁用账号应跳兜底，实际: %s", loc)
+		t.Fatalf("应跳兜底地址，实际: %s", loc)
 	}
-	if loginURLCalled {
-		t.Fatal("禁用账号不应换取一次性登录链接")
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Errorf("兜底跳转必须禁止缓存，实际 Cache-Control=%q", cc)
+	}
+	if got := srv.metrics.exmailFail.Load(); got != 1 {
+		t.Errorf("应计入 exmailFail=1，实际 %d", got)
+	}
+	if got := srv.metrics.success.Load(); got != 0 {
+		t.Errorf("不得计入 success，实际 %d", got)
 	}
 }
 

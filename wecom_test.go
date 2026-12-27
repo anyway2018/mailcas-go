@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,7 +49,7 @@ func TestWecomResolverTemplateAndField(t *testing.T) {
 	})
 
 	newResolver := func(tpl, field string) *wecomResolver {
-		return &wecomResolver{client: http.DefaultClient, cfg: testWecomConfig(), cache: &tokenCache{}, apiBase: apiBase, userIDTpl: tpl, mailField: field}
+		return &wecomResolver{client: newHTTPClient(5 * time.Second), cfg: testWecomConfig(), cache: &tokenCache{}, apiBase: apiBase, userIDTpl: tpl, mailField: field}
 	}
 
 	// 情形 A：工号直接等于 userid，取 biz_mail
@@ -95,7 +96,7 @@ func TestWecomResolverTokenRefresh(t *testing.T) {
 		}
 	})
 
-	r := &wecomResolver{client: http.DefaultClient, cfg: testWecomConfig(), cache: &tokenCache{}, apiBase: apiBase, userIDTpl: "{uid}", mailField: "biz_mail"}
+	r := &wecomResolver{client: newHTTPClient(5 * time.Second), cfg: testWecomConfig(), cache: &tokenCache{}, apiBase: apiBase, userIDTpl: "{uid}", mailField: "biz_mail"}
 	info, err := r.Resolve(context.Background(), "24548")
 	if err != nil || info.Mail != "shi@example.edu.cn" {
 		t.Fatalf("token 刷新重试失败: info=%+v err=%v", info, err)
@@ -118,15 +119,34 @@ func TestIsTokenExpired(t *testing.T) {
 	}
 }
 
+// TestWecomErrHint 验证关键错误码的提示**内容可操作**，而非仅「非空」。
+// 旧版只断言 != ""，而 default 分支无条件返回文档链接，
+// 因此即使把所有 case 的提示改成一句废话，测试也照样通过（恒真断言）。
 func TestWecomErrHint(t *testing.T) {
-	// 关键错误码必须有可操作的提示，避免空提示误导运维
-	for _, code := range []int{60020, 48009, 60111, 40003} {
-		if wecomErrHint(code) == "" {
-			t.Errorf("错误码 %d 缺少排查提示", code)
+	cases := map[int]string{
+		60020: "企业可信 IP",    // 出口 IP 白名单
+		48009: "自建应用",       // secret 权限不足
+		60111: "userid 不存在", // 成员不存在/不可见
+		40003: "userid",     // 无效 userid
+	}
+	for code, want := range cases {
+		got := wecomErrHint(code)
+		if !strings.Contains(got, want) {
+			t.Errorf("错误码 %d 的提示应含可操作关键词 %q，实际: %s", code, want, got)
 		}
 	}
+
+	// token 过期类提示不得声称「将自动刷新重试」——
+	// 重试在返回该错误前已发生并失败，这句话会误导运维以为系统还会重试。
+	for _, code := range []int{40001, 40014, 42001} {
+		got := wecomErrHint(code)
+		if strings.Contains(got, "将自动刷新重试") {
+			t.Errorf("错误码 %d 的提示不得声称还会重试: %s", code, got)
+		}
+	}
+
 	// 未知错误码应给出文档链接兜底
-	if wecomErrHint(99999) == "" {
-		t.Errorf("未知错误码应有兜底提示")
+	if !strings.Contains(wecomErrHint(99999), "http") {
+		t.Errorf("未知错误码应给出文档链接兜底，实际: %s", wecomErrHint(99999))
 	}
 }

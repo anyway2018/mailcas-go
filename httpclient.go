@@ -54,13 +54,23 @@ func redactURL(rawURL string) string {
 
 // sanitizeReqErr 把 client.Do 返回的错误转换为不含查询串的安全错误。
 // 保留底层错误的类别（超时 / 连接拒绝等）便于排障，但丢弃其中的 URL。
+//
+// 注意必须递归处理嵌套的 *url.Error：http.Client 失败时常返回多层嵌套
+// （如 Get "外层URL": Get "内层URL": dial tcp ...），只脱敏最外层会漏掉
+// 内层 URL 里的 ticket / access_token。
 func sanitizeReqErr(err error, rawURL string) error {
 	if err == nil {
 		return nil
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
-		return fmt.Errorf("%s %s: %w", urlErr.Op, redactURL(urlErr.URL), urlErr.Err)
+		inner := urlErr.Err
+		// 内层可能仍是 *url.Error，递归脱敏其 URL
+		var nested *url.Error
+		if errors.As(inner, &nested) {
+			inner = fmt.Errorf("%s %s: %w", nested.Op, redactURL(nested.URL), nested.Err)
+		}
+		return fmt.Errorf("%s %s: %w", urlErr.Op, redactURL(urlErr.URL), inner)
 	}
 	return fmt.Errorf("请求 %s 失败: %w", redactURL(rawURL), err)
 }

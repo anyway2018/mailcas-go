@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // setValidConfig 注入一套通用（非任何真实学校）的合法必填配置，
@@ -47,16 +49,110 @@ func TestLoadConfigValid(t *testing.T) {
 	}
 }
 
+// TestLoadConfigNoSchoolDefaults 验证「代码中不含任何学校专属默认值」。
+//
+// 关键：必须**清空**相关环境变量后再断言，才能真正验证 fail-fast。
+// 旧版先注入 example.edu.cn 再断言这些「刚注入的值」不含 nfu.edu.cn，
+// 属于恒真断言——即使 config.go 硬编码了学校默认值也测不出来。
 func TestLoadConfigNoSchoolDefaults(t *testing.T) {
-	setValidConfig(t)
-	cfg, err := loadConfig()
-	if err != nil {
-		t.Fatalf("加载失败: %v", err)
+	// 不调用 setValidConfig：完全清空，模拟「学校什么都没配」的场景
+	for _, k := range []string{
+		"PUBLIC_BASE_URL", "CAS_BASE_URL", "FALLBACK_URL",
+		"WXWORK_CORPID", "WXWORK_CONTACT_SECRET", "EXMAIL_CORPID", "EXMAIL_LOGIN_SECRET",
+		"SCHOOL_NAME", "LISTEN_ADDR", "LOGIN_PATH", "CAS_LOGIN_PATH",
+		"CAS_VALIDATE_PATH", "MAIL_RESOLVER", "WXWORK_USERID_TEMPLATE",
+		"WXWORK_MAIL_FIELD", "HTTP_TIMEOUT_SEC", "TOKEN_CACHE_SKEW_SEC", "LOG_LEVEL",
+	} {
+		t.Setenv(k, "")
 	}
-	// 代码中不得残留任何学校专属默认值
-	for _, field := range []string{cfg.CASBaseURL, cfg.FallbackURL, cfg.PublicBaseURL} {
-		if strings.Contains(field, "nfu.edu.cn") {
-			t.Fatalf("检测到学校专属默认值: %s", field)
+
+	// 任何一项缺失都必须拒绝启动，而不是回落到某个内置的默认学校地址
+	cfg, err := loadConfig()
+	if err == nil {
+		t.Fatalf("必填项全为空时应拒绝启动，却加载成功: %+v", cfg)
+	}
+
+	// 逐项缺失也都必须报错（防止某一项被硬编码默认值兜底）
+	for _, key := range []string{"PUBLIC_BASE_URL", "CAS_BASE_URL", "FALLBACK_URL"} {
+		t.Run("missing_"+key, func(t *testing.T) {
+			for _, k := range []string{
+				"PUBLIC_BASE_URL", "CAS_BASE_URL", "FALLBACK_URL",
+				"WXWORK_CORPID", "WXWORK_CONTACT_SECRET", "EXMAIL_CORPID", "EXMAIL_LOGIN_SECRET",
+			} {
+				t.Setenv(k, "")
+			}
+			// 只补齐除 key 之外的必填项
+			fill := map[string]string{
+				"PUBLIC_BASE_URL":       "https://a.example.edu.cn",
+				"CAS_BASE_URL":          "https://cas.example.edu.cn",
+				"FALLBACK_URL":          "https://mail.example.edu.cn/",
+				"WXWORK_CORPID":         "ww1",
+				"WXWORK_CONTACT_SECRET": "s1",
+				"EXMAIL_CORPID":         "ww2",
+				"EXMAIL_LOGIN_SECRET":   "s2",
+			}
+			for k, v := range fill {
+				if k != key {
+					t.Setenv(k, v)
+				}
+			}
+			if _, err := loadConfig(); err == nil {
+				t.Fatalf("缺少 %s 时应拒绝启动（不得回落默认值）", key)
+			}
+		})
+	}
+}
+
+// TestConfigSummaryNoSecret 验证启动日志摘要绝不输出任何 secret。
+func TestConfigSummaryNoSecret(t *testing.T) {
+	const wecomSecret = "WXWORK_SECRET_SHOULD_NOT_LEAK"
+	const exmailSecret = "EXMAIL_SECRET_SHOULD_NOT_LEAK"
+
+	cfg := &Config{
+		SchoolName:          "example",
+		PublicBaseURL:       "https://mailcas.example.edu.cn",
+		LoginPath:           "/login",
+		CASBaseURL:          "https://auth.example.edu.cn",
+		CASLoginPath:        "/login",
+		CASValidatePath:     "/serviceValidate",
+		MailResolver:        "wecom",
+		WecomCorpID:         "ww1234567890abcdef",
+		WecomSecret:         wecomSecret,
+		WecomUserIDTemplate: "{uid}",
+		WecomMailField:      "biz_mail",
+		ExmailCorpID:        "wwabcdef1234567890",
+		ExmailSecret:        exmailSecret,
+		FallbackURL:         "https://mail.example.edu.cn/",
+		HTTPTimeout:         10 * time.Second,
+		TokenCacheSkew:      200 * time.Second,
+		LogLevel:            "info",
+	}
+
+	// summary() 返回 []any，拼接成日志文本后检查
+	parts := cfg.summary()
+	var sb strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			sb.WriteString(" ")
+		}
+		sb.WriteString(fmt.Sprint(p))
+	}
+	text := sb.String()
+
+	if strings.Contains(text, wecomSecret) {
+		t.Fatalf("配置摘要泄露了企业微信 secret: %s", text)
+	}
+	if strings.Contains(text, exmailSecret) {
+		t.Fatalf("配置摘要泄露了企业邮 secret: %s", text)
+	}
+	// corpid 必须被脱敏，不得出现完整值
+	if strings.Contains(text, cfg.WecomCorpID) {
+		t.Fatalf("配置摘要泄露了完整 corpid: %s", text)
+	}
+	// 但关键排障字段应保留
+	for _, want := range []string{"mailcas.example.edu.cn", "auth.example.edu.cn", "biz_mail"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("配置摘要缺少关键字段 %q: %s", want, text)
 		}
 	}
 }

@@ -1,5 +1,20 @@
 # 变更记录
 
+## v3.2.4 — 修复 token 并发惊群与嵌套 URL 泄密 + 测试体系加固
+
+- **【安全】修复嵌套 `url.Error` 导致内层 URL 泄密**：v3.2.3 的 `sanitizeReqErr` 只脱敏最外层 `*url.Error`，而 `http.Client` 失败时常返回多层嵌套（`Get "外层": Get "内层": dial tcp ...`），内层 URL 仍完整携带 `ticket` / `access_token`。改为递归脱敏内层 `*url.Error`。该缺陷由本轮新增的 `TestValidateCASTicketNoTicketLeak` 实际捕获。
+- **【并发】修复 token 失效瞬间的并发惊群**：`accessToken` 原 `force=true` 路径跳过两次 `cache.get()` 检查，`lockRefresh` 只串行化不收敛——N 个并发请求同时收到 `42001` 后各自强制刷新，实测 **20 并发 → 20 次上游 `gettoken`**（与 `token.go` 注释承诺的"最多一个 goroutine 请求上游"矛盾）。改为传递「被拒绝的 stale token」：首个 goroutine 刷新写入新 token 后，其余 goroutine 发现缓存 token 已不同于自己的 stale 即直接复用，收敛为 **1 次**上游调用。同时覆盖企业微信与企业邮两条链路。
+- **【排障】消除误导性错误提示**：`wecomErrHint` 对 `40001/40014/42001` 原提示"将自动刷新重试"，但重试在返回该错误前已发生并失败，会误导运维以为系统还会重试；改为中性描述，并在 `lookupMail` / `getLoginURL` 重试失败后显式追加"已自动刷新 token 重试 1 次仍失败"。
+- **【可维护】删除死代码**：`wecom.go` / `exmail.go` 的 `attempt` 循环兜底 `return`（"重试后仍失败"）不可达——`attempt=1` 时必然在循环内 return；改为在循环外汇总 `lastErr` 并按是否重试过给出准确文案。
+- **测试体系加固**（覆盖率 77.7% → **81.9%**）：
+  - 修复 3 个恒真/重复测试：`TestLoadConfigNoSchoolDefaults`（原断言的是自己刚注入的值，改为清空环境变量后验证 fail-fast）、`TestWecomErrHint`（原只断言非空，改为断言具体可操作关键词）、删除与 `wecom_test.go` 重复的 `TestIsTokenExpiredCodes`。
+  - 补齐 `handleLogin` 主流程此前零覆盖的两个失败分支（resolve 失败、get_login_url 失败），并**首次断言 metrics 打点**（`resolveFail` / `exmailFail` / `success`），防止告警指错环节。
+  - `TestLoginFlowAccountDisabled` 改为表驱动，补上注释声称但实际零覆盖的 `status=5`（退出企业）。
+  - 补 `Config.summary()` 不泄露 secret 的断言、`validateCASTicket` 非 200 响应分支、CAS XML 的 XXE 防护锁定、`Cache-Control` 具体值断言。
+  - `TestTokenCacheConcurrentRefresh` 改为调用**真实的** `wecomResolver.accessToken`（旧版在测试里重新实现一遍刷新逻辑并断言自己那遍实现，掩盖了上述惊群缺陷），新增 `TestAccessTokenStaleConverges` 与 `TestAccessTokenStaleRefreshesWhenCacheUnchanged`（确认收敛不等于跳过刷新）。
+  - wecom / exmail 测试改用生产同款 `newHTTPClient`（原用无超时的 `http.DefaultClient`，验证的是与生产不一致的行为）。
+- 修正 `main.go` 中 `errCh` 分支的过时注释（端口占用已在 `net.Listen` 处直接退出）。
+
 ## v3.2.3 — 修复网络错误日志泄密 + 构建链版本升级
 
 - **【安全】修复上游不可达时密钥写入日志**：`gettoken` 等接口把 `corpsecret` / `access_token` 放在查询参数中，而 `net/http` 在请求失败时会把**完整 URL** 写入 `*url.Error`；此前 `getJSON` 与 `validateCASTicket` 用 `%w` 原样包装该错误，导致网络抖动或企业微信 / 企业邮不可达时，明文密钥会随 `cas validate failed` 等日志落到日志文件与采集系统。新增 `redactURL` / `sanitizeReqErr`，在包装前把查询串替换为 `xxx`，同时保留主机、路径与错误类别（超时 / 连接拒绝等）以便排障。新增回归测试 `TestGetJSONNetworkErrorNoSecret`、`TestRedactURL`、`TestSanitizeReqErr`。
