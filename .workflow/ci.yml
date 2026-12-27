@@ -17,7 +17,7 @@ stages:
       - step: build@golang
         name: go_check
         displayName: 格式检查、静态检查、测试与编译
-        golangVersion: '1.21'
+        golangVersion: '1.23'
         commands:
           - 'go env -w GOPROXY=https://goproxy.cn,direct'
           - 'go vet ./...'

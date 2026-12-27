@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPromLabel(t *testing.T) {
@@ -92,6 +94,13 @@ func TestMetricsAndNoStoreHeaders(t *testing.T) {
 		}
 	}
 
+	// /metrics 与 /healthz 一样只允许 GET / HEAD
+	rec3 := httptest.NewRecorder()
+	m.handleMetrics(rec3, httptest.NewRequest(http.MethodPost, "/metrics", nil))
+	if rec3.Code != http.StatusMethodNotAllowed || rec3.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("POST /metrics 期望 405 且 Allow: GET, HEAD，实际 %d / %q", rec3.Code, rec3.Header().Get("Allow"))
+	}
+
 	// 校验 302 缓存控制头
 	rec2 := httptest.NewRecorder()
 	noStoreRedirect(rec2, httptest.NewRequest(http.MethodGet, "/login", nil), "https://auth.example.edu.cn/login")
@@ -100,5 +109,59 @@ func TestMetricsAndNoStoreHeaders(t *testing.T) {
 	}
 	if rec2.Header().Get("Cache-Control") == "" {
 		t.Fatal("302 响应缺少 Cache-Control")
+	}
+}
+
+// TestRedactURL 校验 URL 查询串脱敏：密钥类参数一律不得保留。
+func TestRedactURL(t *testing.T) {
+	cases := map[string]string{
+		"https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=ww123&corpsecret=SECRET": "https://qyapi.weixin.qq.com/cgi-bin/gettoken?xxx",
+		"https://api.exmail.qq.com/cgi-bin/user/get?access_token=TOKEN&userid=u1":     "https://api.exmail.qq.com/cgi-bin/user/get?xxx",
+		"https://a.example.com/path":               "https://a.example.com/path",
+		"https://user:pw@a.example.com/p?q=1#frag": "https://xxx@a.example.com/p?xxx",
+		"::not a url::":                            "(invalid url)",
+	}
+	for in, want := range cases {
+		if got := redactURL(in); got != want {
+			t.Errorf("redactURL(%q)=%q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestGetJSONNetworkErrorNoSecret 复现并锁定日志泄密缺陷：
+// 上游连接失败时，net/http 会把含 corpsecret 的完整 URL 写进 *url.Error，
+// getJSON 必须在包装前脱敏，否则明文密钥会随错误进入日志。
+func TestGetJSONNetworkErrorNoSecret(t *testing.T) {
+	// 指向必然连接失败的地址（保留端口 0 不可达），触发网络层错误
+	const secret = "SUPERSECRET123"
+	rawURL := "http://127.0.0.1:1/gettoken?corpid=ww1&corpsecret=" + secret
+
+	var dst struct{}
+	err := getJSON(context.Background(), newHTTPClient(2*time.Second), rawURL, &dst)
+	if err == nil {
+		t.Fatal("连接失败应返回错误")
+	}
+	msg := err.Error()
+	t.Logf("脱敏后错误: %s", msg)
+	if strings.Contains(msg, secret) {
+		t.Fatalf("错误信息泄露 corpsecret: %s", msg)
+	}
+	if strings.Contains(msg, "corpsecret=") {
+		t.Fatalf("错误信息仍含查询参数名: %s", msg)
+	}
+	// 仍应保留排障所需的类别信息
+	if !strings.Contains(msg, "127.0.0.1:1/gettoken") {
+		t.Fatalf("错误信息丢失了主机与路径，影响排障: %s", msg)
+	}
+}
+
+// TestSanitizeReqErr 校验非 *url.Error 的错误也能被安全包装。
+func TestSanitizeReqErr(t *testing.T) {
+	if sanitizeReqErr(nil, "http://x") != nil {
+		t.Fatal("nil 错误应返回 nil")
+	}
+	got := sanitizeReqErr(errors.New("boom"), "http://h/p?secret=S").Error()
+	if strings.Contains(got, "secret=S") || !strings.Contains(got, "boom") {
+		t.Fatalf("非 url.Error 包装不符: %s", got)
 	}
 }

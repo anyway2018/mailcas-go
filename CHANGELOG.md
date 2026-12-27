@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.2.3 — 修复网络错误日志泄密 + 构建链版本升级
+
+- **【安全】修复上游不可达时密钥写入日志**：`gettoken` 等接口把 `corpsecret` / `access_token` 放在查询参数中，而 `net/http` 在请求失败时会把**完整 URL** 写入 `*url.Error`；此前 `getJSON` 与 `validateCASTicket` 用 `%w` 原样包装该错误，导致网络抖动或企业微信 / 企业邮不可达时，明文密钥会随 `cas validate failed` 等日志落到日志文件与采集系统。新增 `redactURL` / `sanitizeReqErr`，在包装前把查询串替换为 `xxx`，同时保留主机、路径与错误类别（超时 / 连接拒绝等）以便排障。新增回归测试 `TestGetJSONNetworkErrorNoSecret`、`TestRedactURL`、`TestSanitizeReqErr`。
+- **构建链升级至维护期内版本**：`Dockerfile` 由 `golang:1.21-alpine` / `alpine:3.19`（均已 EOL）升级为 `golang:1.23-alpine` / `alpine:3.20`；GitHub Actions 与 Gitee Go 流水线的 Go 版本同步升至 `1.23`。`go.mod` 的 `go 1.21` 作为最低版本声明保持不变。
+- **CI 测试启用竞态检测**：GitHub Actions 的测试步骤改为 `go test -race`，用于提前暴露 token 缓存等并发路径的数据竞争。
+- **`/metrics` 方法限制**：与 `/healthz` 对齐，仅响应 `GET` / `HEAD`，其余方法返回 `405` 并带 `Allow` 头。
+- **启动日志顺序修正**：改为先 `net.Listen` 绑定端口、成功后再打印「启动」与「配置摘要」，端口被占用时直接输出 `监听端口失败` 并以非零码退出，不再先打出误导性的启动成功日志。
+
 ## v3.2.2 — 修复配置校验 fail-fast 盲区 + CI 验证闭环
 
 - **修复 `LOGIN_PATH` 无斜杠输入被静默纠正**：`loadConfig()` 在加载时即对 `LOGIN_PATH` / `CAS_LOGIN_PATH` / `CAS_VALIDATE_PATH` 调用 `normalizePath` 自动补斜杠，导致后续路径校验读到的已是规范化后的值，`LOGIN_PATH=login` 这类非法输入被静默纠正成 `/login`、绕过 fail-fast。改为校验原始环境变量值，将「校验」与「规范化」分离，恢复 fail-fast 语义。

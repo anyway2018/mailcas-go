@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -62,8 +63,16 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	// 先真正监听端口再打印启动日志，避免端口被占用时先打出「启动」再报错、误导运维。
+	// 监听失败直接走启动失败路径；成功后用 Serve 在已绑定的 listener 上提供服务。
+	ln, err := net.Listen("tcp", httpServer.Addr)
+	if err != nil {
+		logger.Error("监听端口失败", "listen", cfg.ListenAddr, "err", err)
+		os.Exit(1)
+	}
+
 	// 在 goroutine 中启动，主 goroutine 等待退出信号以优雅关闭。
-	// 启动错误通过 errCh 回传主流程处理，而非在 goroutine 内 os.Exit，
+	// 运行期错误通过 errCh 回传主流程处理，而非在 goroutine 内 os.Exit，
 	// 这样主流程的 defer 清理（若有）仍能正常执行。
 	errCh := make(chan error, 1)
 	go func() {
@@ -73,7 +82,7 @@ func main() {
 			"listen", cfg.ListenAddr,
 		)
 		logger.Info("运行配置摘要", cfg.summary()...)
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
 	}()

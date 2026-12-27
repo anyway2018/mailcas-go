@@ -34,7 +34,8 @@ func validateCASTicket(ctx context.Context, client *http.Client, cfg *Config, ti
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("请求 CAS 校验接口失败: %w", err)
+		// 请求失败时 net/http 会把含 ticket 的完整 URL 写进错误，脱敏后再包装
+		return "", fmt.Errorf("请求 CAS 校验接口失败: %w", sanitizeReqErr(err, u))
 	}
 	defer resp.Body.Close()
 

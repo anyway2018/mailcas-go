@@ -1,5 +1,6 @@
 # 多阶段构建：编译环境与运行环境分离，最终镜像极小且不含 Go 工具链。
-FROM golang:1.21-alpine AS builder
+# 基础镜像须使用仍在安全维护期内的版本（Go / Alpine 旧版 EOL 后不再接收补丁）。
+FROM golang:1.23-alpine AS builder
 
 # 版本信息由构建时注入，便于校内排障与升级核对。
 ARG VERSION=dev
@@ -17,7 +18,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -o /out/mailcas .
 
 # 运行阶段：alpine 极简镜像，非 root 运行。
-FROM alpine:3.19
+FROM alpine:3.20
 
 # ca-certificates 必须安装，否则 HTTPS 调用 CAS / 企业微信 / 企业邮会报证书错误；
 # tzdata 用于让日志时间显示为 Asia/Shanghai。

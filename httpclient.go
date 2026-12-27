@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,39 @@ func newHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
+// redactURL 把 URL 的查询串替换为 "xxx"，用于错误信息脱敏。
+// gettoken / user/get 等接口把 corpsecret、access_token 放在查询参数里，
+// 而 net/http 在请求失败时会把完整 URL 写进 *url.Error；若原样包装进日志，
+// 网络抖动时明文密钥就会落到日志文件/采集系统。此函数只保留协议、主机与路径。
+func redactURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "(invalid url)"
+	}
+	if u.RawQuery != "" {
+		u.RawQuery = "xxx"
+	}
+	// access_token 等也可能出现在 fragment，一并清除
+	u.Fragment = ""
+	if u.User != nil {
+		u.User = url.User("xxx")
+	}
+	return u.String()
+}
+
+// sanitizeReqErr 把 client.Do 返回的错误转换为不含查询串的安全错误。
+// 保留底层错误的类别（超时 / 连接拒绝等）便于排障，但丢弃其中的 URL。
+func sanitizeReqErr(err error, rawURL string) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Errorf("%s %s: %w", urlErr.Op, redactURL(urlErr.URL), urlErr.Err)
+	}
+	return fmt.Errorf("请求 %s 失败: %w", redactURL(rawURL), err)
+}
+
 // getJSON 发起 GET 请求并把 JSON 响应解析到 dst。
 // 出错时返回包含接口名但不含任何密钥/令牌的可读错误。
 func getJSON(ctx context.Context, client *http.Client, rawURL string, dst interface{}) error {
@@ -42,7 +76,7 @@ func getJSON(ctx context.Context, client *http.Client, rawURL string, dst interf
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("请求失败: %w", err)
+		return fmt.Errorf("请求失败: %w", sanitizeReqErr(err, rawURL))
 	}
 	defer resp.Body.Close()
 

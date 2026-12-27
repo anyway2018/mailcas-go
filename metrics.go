@@ -38,7 +38,13 @@ func (m *metrics) incFailure(stage string) {
 }
 
 // handleMetrics 输出 Prometheus 文本格式指标。
+// 与 handleHealthz 一致，仅响应 GET / HEAD，其余方法返回 405。
 func (m *metrics) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	var avgMS float64
