@@ -1,6 +1,6 @@
 # 多阶段构建：编译环境与运行环境分离，最终镜像极小且不含 Go 工具链。
 # 基础镜像须使用仍在安全维护期内的版本（Go / Alpine 旧版 EOL 后不再接收补丁）。
-FROM golang:1.23-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 # 版本信息由构建时注入，便于校内排障与升级核对。
 ARG VERSION=dev
