@@ -17,6 +17,7 @@
 - **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token。
 - **安全基线**：只读根文件系统、非 root 运行、丢弃全部 capabilities、TLS 证书校验、结构化脱敏日志、`Cache-Control: no-store` 防重放。
 - **可观测性**：`/healthz` 健康检查、`/metrics` Prometheus 指标、构建版本注入。
+- **一键 HTTPS**：可选 `tls` profile 内置 Nginx + Certbot 容器，自动申请与续期 Let's Encrypt 证书、80 跳 443、`/metrics` 不对外暴露，无需宿主机 cron 或挂载 `docker.sock`。
 - **工程规范**：单元测试、`go vet`、`make check-env`、GitHub Actions CI。
 
 ## 快速开始（一校一份，三步上线）
@@ -35,7 +36,7 @@ curl http://127.0.0.1:8080/healthz   # 返回 ok
 curl http://127.0.0.1:8080/metrics   # 查看指标与 mailcas_build_info
 ```
 
-前置 Nginx 反代（HTTPS、域名绑定、保护 `/metrics`）见 [docs/02-部署指南.md](docs/02-部署指南.md)。
+前置 Nginx 反代（HTTPS、域名绑定、保护 `/metrics`）：手工配置或用内置一键 HTTPS（`./scripts/ssl-setup.sh`）见 [docs/02-部署指南.md](docs/02-部署指南.md) 第 3 节。
 
 ## 单点登录流程
 
@@ -73,8 +74,9 @@ mailcas-go/
 ├── *_test.go             # 单元测试
 ├── Makefile              # build / test / vet / fmt / check-env / docker-*
 ├── Dockerfile            # 多阶段构建，静态二进制，版本注入
-├── docker-compose.yml    # 单实例编排 + 安全加固
+├── docker-compose.yml    # 单实例编排 + 安全加固 + 可选 tls profile（nginx/certbot）
 ├── .env.example          # 配置模板（每校复制一份 .env）
+├── deploy/               # HTTPS 运行时挂载目录（证书/ACME 验证/Nginx 配置模板）
 ├── .github/workflows/ci.yml  # GitHub Actions CI：vet / test / build / docker build
 ├── .workflow/ci.yml      # Gitee Go CI：gofmt / vet / test / build
 ├── go.mod
@@ -96,7 +98,7 @@ mailcas-go/
 
 - [配置参考](docs/00-配置参考.md) — 全部配置项、校验规则、映射来源扩展
 - [开发指南](docs/01-开发指南.md) — 代码结构、业务流程、本地运行与测试
-- [部署指南](docs/02-部署指南.md) — 环境准备、凭据获取、Docker/Nginx 配置、升级回滚
+- [部署指南](docs/02-部署指南.md) — 环境准备、凭据获取、Docker/Nginx 与一键 HTTPS、升级回滚
 - [接入验收清单](docs/03-接入验收清单.md) — 上线前检查清单与端到端验收用例
 - [运维与故障排查](docs/04-运维与故障排查.md) — 日常维护、监控指标、告警、错误码速查
 - [贡献指南](CONTRIBUTING.md) — 如何参与开发、提交规范与代码约定

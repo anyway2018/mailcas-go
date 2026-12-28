@@ -8,11 +8,11 @@ services:
     image: mailcas-go:latest
     container_name: mailcas-go
     restart: unless-stopped
-    # 端口映射：绑定 0.0.0.0:8080，外网可直接访问。
-    # 注意：写成 "127.0.0.1:8080:8080" 会导致外网报 ERR_CONNECTION_REFUSED。
-    # 生产建议前置 Nginx 做 HTTPS 终止与域名绑定，此时可将此映射改为仅回环或收紧安全组。
+    # 端口映射：默认绑定 0.0.0.0:8080，外网可直接访问（兼容无 Nginx 的纯 HTTP 部署）。
+    # 启用前置 Nginx HTTPS 时，在 .env 设 MAILCAS_BIND_IP=127.0.0.1，
+    # 使 8080 仅监听回环、只由同网络的 nginx 容器通过 mailcas:8080 访问。
     ports:
-      - "8080:8080"
+      - "${MAILCAS_BIND_IP:-0.0.0.0}:8080:8080"
     env_file:
       - .env
     # 安全加固：只读根文件系统 + 丢弃全部 Linux capabilities + 禁止提权
@@ -36,3 +36,50 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # 以下 nginx / certbot 仅在启用 tls profile 时启动，默认不影响现有纯 HTTP 部署。
+  # 启用方式：在 .env 中设置 COMPOSE_PROFILES=tls，然后执行 ./scripts/ssl-setup.sh
+  # 证书与 ACME 验证文件保存在 ./deploy/ 下，不进入镜像、不提交 Git。
+  # ---------------------------------------------------------------------------
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: mailcas-nginx
+    profiles: ["tls"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # ssl-setup.sh 由模板生成 conf.d/mailcas.conf（80 验证 + 443 HTTPS 反代）
+      - ./deploy/nginx/conf.d:/etc/nginx/conf.d:ro
+      # Let's Encrypt 证书（只读挂载，nginx 仅需读取 fullchain / privkey）
+      - ./deploy/certs:/etc/letsencrypt:ro
+      # ACME HTTP-01 验证根目录（只读，由 certbot 容器写入）
+      - ./deploy/certbot-webroot:/var/www/certbot:ro
+    # 后台每 12h 平滑 reload 一次，使 certbot 续期后的新证书生效；
+    # 避免挂载 docker.sock，不引入额外的宿主机权限面。
+    command: ["sh", "-c", "(while true; do sleep 12h; nginx -s reload; done) & exec nginx -g 'daemon off;'"]
+    depends_on:
+      mailcas:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  certbot:
+    image: certbot/certbot:latest
+    container_name: mailcas-certbot
+    profiles: ["tls"]
+    restart: unless-stopped
+    volumes:
+      - ./deploy/certs:/etc/letsencrypt
+      - ./deploy/certbot-webroot:/var/www/certbot
+    # 镜像默认 ENTRYPOINT 为 ["certbot"]，故覆盖为 shell 以运行常驻续期循环。
+    # 每 12h 尝试 webroot 续期（未到期会自动跳过，无副作用）。
+    entrypoint: ["/bin/sh", "-c"]
+    command: "while true; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h; done"
+    depends_on:
+      - nginx

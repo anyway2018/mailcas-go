@@ -11,3 +11,10 @@ mailcas
 
 # 忽略 WorkBuddy 项目工作数据（工作日志等，不属于代码交付物）
 .workbuddy/
+
+# 忽略 HTTPS 运行时产物（证书含私钥、ACME 验证文件、生成的 HTTPS 配置含具体域名）
+deploy/certs/*
+!deploy/certs/.gitkeep
+deploy/certbot-webroot/*
+!deploy/certbot-webroot/.gitkeep
+deploy/nginx/conf.d/10-https.conf

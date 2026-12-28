@@ -1,4 +1,4 @@
-.PHONY: build test vet fmt run check-env docker-build docker-up docker-down clean
+.PHONY: build test vet fmt run check-env docker-build docker-up docker-down ssl-setup ssl-renew clean
 
 APP := mailcas
 GO ?= go
@@ -38,6 +38,14 @@ docker-up:
 ## 停止容器
 docker-down:
 	docker compose down
+
+## 一键申请 Let's Encrypt 证书并启用 Nginx/Certbot 自动 HTTPS（见 docs/02）
+ssl-setup:
+	./scripts/ssl-setup.sh
+
+## 手动触发证书续期并 reload nginx（常驻容器已自动续期）
+ssl-renew:
+	./scripts/ssl-renew.sh
 
 ## 检查 .env 必填项是否已填写（不含真实密钥校验）
 check-env:

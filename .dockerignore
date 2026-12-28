@@ -16,3 +16,6 @@ mailcas
 # 忽略文档与说明（运行时不需要）
 docs
 *.md
+
+# 忽略 HTTPS 运行时挂载目录（证书/验证文件/生成的配置，仅在运行时 bind mount）
+deploy

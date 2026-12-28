@@ -33,6 +33,14 @@ fi
 echo "==> 构建并启动容器..."
 docker compose up -d --build
 
+# 若启用了 tls profile 但尚未生成 HTTPS 配置，提示先运行 ssl-setup.sh
+if [ -f .env ] && grep -qE '^COMPOSE_PROFILES=.*\btls\b' .env; then
+  if [ ! -f deploy/nginx/conf.d/10-https.conf ]; then
+    echo "! 已启用 tls profile，但尚未签发证书/生成 HTTPS 配置" >&2
+    echo "  请执行 ./scripts/ssl-setup.sh 完成 Let's Encrypt 证书申请与 HTTPS 启用" >&2
+  fi
+fi
+
 # 4. 等待健康检查
 echo "==> 等待服务就绪（最多 ${HEALTH_TIMEOUT} 秒）..."
 i=0

@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.3.0 — 一键部署 Nginx + Certbot 自动 HTTPS
+
+- **【新功能】内置可选 `tls` profile**：`docker-compose.yml` 新增 `nginx`（`nginx:1.27-alpine`）与 `certbot`（`certbot/certbot`）两个服务，仅在 `COMPOSE_PROFILES=tls` 时启动，默认不影响现有 8080 直连部署。mailcas 端口映射改为 `${MAILCAS_BIND_IP:-0.0.0.0}:8080:8080`，启用 HTTPS 时可收紧为回环、只由 nginx 经内网 `mailcas:8080` 反代。
+- **【新功能】自动申请与续期 Let's Encrypt 证书**：`scripts/ssl-setup.sh` 一键完成域名校验（含 `TLS_DOMAIN` 与 `PUBLIC_BASE_URL` 主机一致性检查，避免 `INVALID_SERVICE`）、webroot 申请证书、由模板生成 `deploy/nginx/conf.d/10-https.conf` 并 reload nginx、启动 certbot 常驻续期容器；支持 `TLS_STAGING` 测试环境与 `--force` 重签。certbot 每 12h `renew --webroot`，nginx 每 12h 平滑 reload，无需宿主机 cron、不挂载 `docker.sock`。
+- **【新功能】Nginx 配置**：`deploy/nginx/conf.d/00-http.conf` 仅 80 端口（ACME HTTP-01 验证 + 301 跳 HTTPS，不依赖证书故可先启动）；`deploy/nginx/templates/10-https.conf.tmpl` 为 HTTPS 模板，含 TLSv1.2/1.3、HSTS、HTTP/2、`/metrics` 拒绝外网、超时与转发头。证书、验证文件与生成的 `10-https.conf` 加入 `.gitignore` / `.dockerignore`，不入库。
+- **【运维】配套脚本与文档**：新增 `scripts/ssl-renew.sh`（手动续期）、Makefile `ssl-setup` / `ssl-renew` 目标；`deploy.sh` 在启用 tls 但未签发证书时给出提示；`.env.example`、`docs/00-配置参考.md`、`docs/02-部署指南.md`（3.1 节）、`README.md` 同步更新。
+
 ## v3.2.5 — `/healthz` 响应补换行，消除探活误判
 
 - **【体验】`/healthz` 响应由 `ok` 改为 `ok\n`**：原响应无换行符，交互式执行 `curl http://127.0.0.1:8080/healthz` 时输出与 shell 提示符粘连在同一行，容易被误判为「无返回」。补末尾换行后输出单独成行，HTTP 状态码、响应头与 `Content-Length` 语义不变，容器健康检查与文档约定不受影响。
