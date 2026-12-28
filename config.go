@@ -94,8 +94,8 @@ func loadConfig() (*Config, error) {
 	cfg.HTTPTimeout = time.Duration(timeoutSec) * time.Second
 
 	// 限流配置：0 表示关闭该维度的限制
-	cfg.RateLimitRPS = parseNonNegativeInt("RATE_LIMIT_RPS", getEnv("RATE_LIMIT_RPS", "5"))
-	cfg.RateLimitBurst = parseNonNegativeInt("RATE_LIMIT_BURST", getEnv("RATE_LIMIT_BURST", "20"))
+	cfg.RateLimitRPS = parseNonNegativeInt("RATE_LIMIT_RPS", getEnv("RATE_LIMIT_RPS", "20"))
+	cfg.RateLimitBurst = parseNonNegativeInt("RATE_LIMIT_BURST", getEnv("RATE_LIMIT_BURST", "100"))
 	cfg.RateLimitMaxIPs = parseNonNegativeInt("RATE_LIMIT_MAX_IPS", getEnv("RATE_LIMIT_MAX_IPS", "10000"))
 	// RPS 与 burst 需同时开启或同时关闭，避免只设一个导致语义混乱
 	if (cfg.RateLimitRPS == 0) != (cfg.RateLimitBurst == 0) {

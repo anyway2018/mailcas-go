@@ -2,13 +2,13 @@
 
 ## v3.5.0 — 请求限流 + 耗时 histogram + 深度就绪探测 + 版本统一
 
-- **【安全】`/login` 按 IP 令牌桶限流**：新增 `ratelimit.go`，纯标准库实现按客户端 IP 分片的令牌桶限流器，保护登录入口免遭恶意刷票反复触发 CAS 校验与上游 `gettoken` / `get_login_url` 调用。支持短时突发（`burst`）与长期平均速率（`rate`），分片上限（`maxIPs`）防内存膨胀，后台协程周期清理过期桶；`nil` 限流器表示完全关闭。新增 `RATE_LIMIT_RPS` / `RATE_LIMIT_BURST` / `RATE_LIMIT_MAX_IPS` 三个配置项（默认 5 rps / 突发 20 / 1 万 IP），`RPS` 与 `BURST` 须同时为 0（关闭）或同时为正。超限返回 `429 Too Many Requests` 并计入 `mailcas_sso_rejected_total`，同时记录 `Retry-After` 与脱敏日志。`clientIP` 优先取 `X-Forwarded-For` 首个地址、次取 `X-Real-Ip`、最后回退 `RemoteAddr`。
+- **【安全】`/login` 按 IP 令牌桶限流**：新增 `ratelimit.go`，纯标准库实现按客户端 IP 分片的令牌桶限流器，保护登录入口免遭恶意刷票反复触发 CAS 校验与上游 `gettoken` / `get_login_url` 调用。支持短时突发（`burst`）与长期平均速率（`rate`），分片上限（`maxIPs`）防内存膨胀，后台协程周期清理过期桶；`nil` 限流器表示完全关闭。新增 `RATE_LIMIT_RPS` / `RATE_LIMIT_BURST` / `RATE_LIMIT_MAX_IPS` 三个配置项（默认 20 rps / 突发 100 / 1 万 IP），`RPS` 与 `BURST` 须同时为 0（关闭）或同时为正。超限返回 `429 Too Many Requests` 并计入 `mailcas_sso_rejected_total`，同时记录 `Retry-After` 与脱敏日志。`clientIP` 优先取 `X-Forwarded-For` 首个地址、次取 `X-Real-Ip`、最后回退 `RemoteAddr`。
 - **【可观测性】耗时指标由平均值 gauge 升级为 histogram**：`mailcas_sso_duration_ms_avg` 移除，新增 `mailcas_sso_duration_ms`（histogram，分桶 `50/100/200/400/800/1500/3000/5000/10000/+Inf` 毫秒，含 `_sum` / `_count`），支持 PromQL `histogram_quantile` 计算 P50 / P90 / P99，替代原「平均值」这一易被长尾掩盖的度量。
 - **【可观测性】新增 `/readyz` 深度就绪探测**：`readyz.go` 实现，探测 `cas`（校验端点可达性）、`wecom`（仅 wecom 模式，通讯录 token 获取）、`exmail`（企业邮 token 获取）三项依赖；全就绪返回 `200`、任一异常返回 `503`，JSON 响应含逐项 `ok` 与脱敏 `detail`。探测复用 `accessToken`（命中缓存/串行化刷新，不额外打上游），单次探测 5 秒超时。`/healthz` 保持轻量存活探活不变，二者分工：存活 vs 就绪。
 - **【语义澄清】账号状态拦截边界**：`handler.go` 中 `status==2/5` 拦截明确注释为「企业微信通讯录特有，仅 wecomResolver 返回非零值；cas 模式 Status 恒为 0，此拦截为空操作（有意为之）」。
 - **【构建链】版本统一**：`go.mod` 的 `go` 指令由 `1.21` 升至 `1.23`，与 `Dockerfile`（`golang:1.23-alpine`）、GitHub Actions 与 Gitee Go 流水线（均 `1.23`）对齐，消除最低版本声明与实际构建环境漂移。
 - **测试**：新增 `ratelimit_test.go`（令牌桶基本行为、nil 关闭、限流中间件 429 与 `rejected` 打点、`clientIP` 优先级）、`TestReadyzAllHealthy` / `TestReadyzUnhealthy`；同步更新 `TestMetricsAndNoStoreHeaders` 断言 histogram 输出。`go test -race` / `go vet` / `gofmt` 全绿，覆盖率 83.6%。
-- **文档**：`docs/00`（限流配置项与校验规则）、`docs/04`（2.1 指标表、2.2 就绪探测、告警建议）、`.env.example`、`README.md`（特性与目录结构）同步更新。
+- **文档**：`docs/00`（限流配置项、校验规则、NAT 集中出口调参指引）、`docs/04`（2.1 指标表、2.2 就绪探测、告警建议）、`.env.example`、`README.md`（特性与目录结构）同步更新。限流默认值取 `20 rps / 突发 100`，兼顾常规部署的防刷票与学校 NAT 集中出口的突发容纳；文档明确给出集中出口下的调参公式。
 
 ## v3.4.0 — 支持无企业微信的 CAS 属性直取邮箱 + 修正脚本可执行权限
 
