@@ -46,7 +46,20 @@ type Config struct {
 
 	RateLimitRPS    int // /login 每 IP 限流平均速率（令牌/秒），0 表示不限流
 	RateLimitBurst  int // /login 每 IP 限流桶容量（允许的突发量）
-	RateLimitMaxIPs int // 限流器最多跟踪的 IP 数，超出后新 IP 直接拒绝
+	RateLimitMaxIPs int // 限流器最多跟踪的 IP 数，超出后淘汰最久未访问的桶（保护内存）
+
+	// TrustProxy 表示本服务是否部署在可信反向代理（如 Nginx）之后。
+	// 默认 false：完全不读取 X-Forwarded-For / X-Real-Ip，只用 RemoteAddr，
+	// 避免客户端伪造请求头绕过限流（详见 ratelimit.go clientIP）。
+	// 仅当确认前置代理会覆盖式写入 XFF（而非追加客户端自带值）时才设为 true。
+	TrustProxy bool
+
+	// ReadyCacheTTL 是 /readyz 探测结果的缓存时长，避免高频探测反复打上游。
+	ReadyCacheTTL time.Duration
+
+	// TargetURLAllowHosts 是登录目标返回的一次性链接的域名白名单（支持后缀匹配）。
+	// 为空时只做「绝对 http(s) URL + 非空主机」的基本校验，并在启动时告警。
+	TargetURLAllowHosts []string
 }
 
 // serviceURL 返回注册给 CAS 的服务地址。
@@ -109,6 +122,28 @@ func loadConfig() (*Config, error) {
 	}
 	if cfg.RateLimitRPS > 0 && cfg.RateLimitMaxIPs <= 0 {
 		return nil, fmt.Errorf("RATE_LIMIT_MAX_IPS 必须为正整数")
+	}
+
+	// 是否信任前置代理写入的转发头（默认不信任，只用 RemoteAddr）
+	trustProxy, err := parseBool("TRUST_PROXY", getEnv("TRUST_PROXY", "false"))
+	if err != nil {
+		return nil, err
+	}
+	cfg.TrustProxy = trustProxy
+
+	// /readyz 结果缓存时长：0 表示不缓存（每次探测都真实打上游）
+	readyCacheSec, err := strconv.Atoi(getEnv("READYZ_CACHE_SEC", "5"))
+	if err != nil || readyCacheSec < 0 {
+		return nil, fmt.Errorf("READYZ_CACHE_SEC 必须是非负整数")
+	}
+	cfg.ReadyCacheTTL = time.Duration(readyCacheSec) * time.Second
+
+	// 登录目标链接域名白名单（逗号分隔，支持后缀匹配，如 exmail.qq.com）
+	cfg.TargetURLAllowHosts = parseAttrList(getEnv("TARGET_URL_ALLOW_HOSTS", ""))
+	for _, h := range cfg.TargetURLAllowHosts {
+		if strings.ContainsAny(h, "/:@ \t") {
+			return nil, fmt.Errorf("TARGET_URL_ALLOW_HOSTS 只能填域名（不含协议、端口与路径），非法项：%q", h)
+		}
 	}
 
 	// 必填项校验：缺失则启动失败（fail fast），避免带着空密钥或误连默认学校上线。
@@ -239,6 +274,20 @@ func parseNonNegativeInt(name, val string) int {
 	return n
 }
 
+// parseBool 解析布尔配置项，仅接受 true/false/1/0/yes/no（大小写不敏感）。
+// 非法值直接报错而非静默回退默认值——安全相关开关一旦被静默忽略，
+// 运维会以为已生效，实则仍处于不安全状态。
+func parseBool(name, val string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "true", "1", "yes", "on":
+		return true, nil
+	case "false", "0", "no", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s 必须是布尔值（true/false/1/0/yes/no），实际为 %q", name, val)
+	}
+}
+
 // isValidLogLevel 判断日志级别是否在允许范围内。
 func isValidLogLevel(lv string) bool {
 	switch lv {
@@ -286,6 +335,13 @@ func (c *Config) summary() []any {
 	} else {
 		fields = append(fields, "rate_limit", "off")
 	}
+	fields = append(fields,
+		"trust_proxy", c.TrustProxy,
+		"readyz_cache", c.ReadyCacheTTL.String(),
+	)
+	if len(c.TargetURLAllowHosts) > 0 {
+		fields = append(fields, "target_url_allow_hosts", strings.Join(c.TargetURLAllowHosts, ","))
+	}
 	if c.MailResolver == "cas" {
 		fields = append(fields, "cas_mail_attribute", strings.Join(c.CASMailAttributes, ","))
 	} else {
@@ -304,6 +360,33 @@ func maskID(s string) string {
 		return "****"
 	}
 	return s[:4] + "****" + s[len(s)-4:]
+}
+
+// startupWarnings 返回启动时需要提示运维的安全/配置风险（不阻断启动）。
+//
+// 设计原则：这些都不是「配置错误」（否则应 fail fast），而是「可运行但不推荐」
+// 的状态——例如内网测试用 HTTP、尚未配置登录链接域名白名单。启动时明确告警，
+// 避免运维在毫无察觉的情况下长期运行在弱安全姿态上。
+func (c *Config) startupWarnings() []string {
+	var warns []string
+	if strings.HasPrefix(c.PublicBaseURL, "http://") {
+		warns = append(warns, "PUBLIC_BASE_URL 使用 http://：CAS 票据（ST）将以明文在浏览器与本服务之间传输，"+
+			"生产环境请改为 https://（仅内网测试可忽略）")
+	}
+	if strings.HasPrefix(c.CASBaseURL, "http://") {
+		warns = append(warns, "CAS_BASE_URL 使用 http://：票据校验请求与 ST 将以明文传输，生产环境请改为 https://")
+	}
+	if strings.HasPrefix(c.FallbackURL, "http://") {
+		warns = append(warns, "FALLBACK_URL 使用 http://：兜底跳转为明文，建议改为 https://")
+	}
+	if len(c.TargetURLAllowHosts) == 0 {
+		warns = append(warns, "未配置 TARGET_URL_ALLOW_HOSTS：登录目标返回的 login_url 只做基本 URL 校验，"+
+			"未做域名白名单限制；建议按本校企业邮域名配置以防上游被劫持时发生开放重定向")
+	}
+	if c.RateLimitRPS == 0 {
+		warns = append(warns, "已关闭应用层限流（RATE_LIMIT_RPS=0）：请确认已由前置 Nginx 或网络层提供等效防护")
+	}
+	return warns
 }
 
 func getEnv(key, def string) string {

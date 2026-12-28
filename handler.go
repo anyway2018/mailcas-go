@@ -2,8 +2,11 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -19,6 +22,7 @@ type server struct {
 	metrics     *metrics
 	logger      *slog.Logger
 	rateLimiter *rateLimiter // /login 限流器，nil 表示未启用
+	readyCache  readyCache   // /readyz 结果缓存（TTL 由 READYZ_CACHE_SEC 决定）
 }
 
 func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
@@ -35,7 +39,7 @@ func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &server{
+	srv := &server{
 		cfg:         cfg,
 		client:      client,
 		auth:        auth,
@@ -44,7 +48,10 @@ func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 		metrics:     newMetrics(),
 		logger:      logger,
 		rateLimiter: newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.RateLimitMaxIPs),
-	}, nil
+	}
+	srv.readyCache.ttl = cfg.ReadyCacheTTL
+	srv.metrics.setLimiter(srv.rateLimiter)
+	return srv, nil
 }
 
 // handleLogin 是核心单点登录入口。
@@ -62,19 +69,24 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	identity, err := s.auth.Authenticate(ctx, r)
 	if err != nil {
 		if errors.Is(err, errNoCredential) {
+			// 未开始认证：既不计失败也不记耗时（它只产生一次 302，无上游调用）
 			noStoreRedirect(w, r, s.auth.LoginRedirect())
 			return
 		}
+		s.metrics.observeStage("authenticate", time.Since(start).Milliseconds())
 		s.metrics.incFailure(s.auth.Name())
 		s.logger.Warn("authenticate failed",
 			append(logBase, "auth", s.auth.Name(), "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
 		noStoreRedirect(w, r, s.cfg.FallbackURL)
 		return
 	}
+	s.metrics.observeStage("authenticate", time.Since(start).Milliseconds())
 	uid := identity.UID
 
 	// 第二步：按配置的映射来源，把身份解析为邮箱登录账号
+	stageStart := time.Now()
 	info, err := s.resolver.Resolve(ctx, identity)
+	s.metrics.observeStage("resolve", time.Since(stageStart).Milliseconds())
 	if err != nil {
 		s.metrics.incFailure("resolve")
 		s.logger.Warn("mail resolve failed",
@@ -100,7 +112,9 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 第四步：用邮箱账号向登录目标换取一次性免密登录链接
+	stageStart = time.Now()
 	loginURL, err := s.target.GetLoginURL(ctx, info.Mail)
+	s.metrics.observeStage("get_login_url", time.Since(stageStart).Milliseconds())
 	if err != nil {
 		s.metrics.incFailure("get_login_url")
 		s.logger.Warn("get_login_url failed",
@@ -109,11 +123,62 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 第五步：302 跳转到邮箱（不记录 login_url，其含一次性凭据）
+	// 第五步：校验上游返回的链接再跳转。
+	// 该链接来自外部系统，一旦上游被劫持或返回异常值，直接 302 就等于把用户
+	// 送到攻击者控制的地址（开放重定向）。这里做「绝对 URL + 域名白名单」校验。
+	if err := validateLoginURL(loginURL, s.cfg.TargetURLAllowHosts); err != nil {
+		s.metrics.incFailure("get_login_url")
+		s.logger.Warn("login_url 校验失败",
+			append(logBase, "uid", uid, "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
+		noStoreRedirect(w, r, s.cfg.FallbackURL)
+		return
+	}
+
+	// 第六步：302 跳转到邮箱（不记录 login_url，其含一次性凭据）
 	s.metrics.incSuccess(time.Since(start).Milliseconds())
 	s.logger.Info("sso success",
 		append(logBase, "uid", uid, "account_status", info.Status, "elapsed_ms", time.Since(start).Milliseconds())...)
 	noStoreRedirect(w, r, loginURL)
+}
+
+// validateLoginURL 校验登录目标返回的一次性链接。
+//
+// 校验项：
+//  1. 必须能解析为绝对 URL，且 scheme 为 http/https（拒绝 javascript: / data: 等）；
+//  2. 主机名非空；
+//  3. allowHosts 非空时，主机必须等于白名单项或是其子域（后缀匹配）。
+//
+// allowHosts 为空时只做 1、2 两项基本校验（启动时会告警提示配置白名单）。
+func validateLoginURL(raw string, allowHosts []string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("登录链接为空")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("登录链接不是合法 URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("登录链接协议非法: %q", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return errors.New("登录链接缺少主机名")
+	}
+	if len(allowHosts) == 0 {
+		return nil
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, allow := range allowHosts {
+		allow = strings.ToLower(strings.TrimSpace(allow))
+		if allow == "" {
+			continue
+		}
+		if host == allow || strings.HasSuffix(host, "."+allow) {
+			return nil
+		}
+	}
+	// 错误信息只带主机名，不带完整链接（其含一次性凭据）
+	return fmt.Errorf("登录链接主机 %q 不在白名单内", host)
 }
 
 // noStoreRedirect 执行 302 跳转并禁止缓存。

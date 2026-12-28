@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -17,6 +19,70 @@ type readyCheck struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// readyCache 是 /readyz 探测结果的带 TTL 缓存，并保证同一时刻只有一个探测在跑。
+//
+// 为什么需要缓存：/readyz 会真实请求 CAS 与上游 token 接口。若负载均衡、K8s
+// readinessProbe、巡检脚本同时以秒级频率探测，每次都会打上游，既放大上游压力
+// （可能触发企业微信限流），又会让「探测流量」污染业务指标。
+//
+// 为什么需要并发合并：缓存过期瞬间若同时到达 N 个探测请求，不能各自打一轮上游，
+// 否则缓存等于没有。这里用 running + waiters 实现最小化的 singleflight：
+// 首个请求真正探测，其余请求等待其结果。
+type readyCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	expires time.Time
+	checks  []readyCheck
+	ready   bool
+
+	running bool
+	waiters []chan struct{}
+}
+
+// get 返回未过期的缓存结果；无有效缓存（未启用或已过期）时返回 ok=false。
+func (c *readyCache) get() (checks []readyCheck, ready bool, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ttl <= 0 || c.expires.IsZero() || time.Now().After(c.expires) {
+		return nil, false, false
+	}
+	return c.checks, c.ready, true
+}
+
+// begin 尝试成为本次探测的执行者。
+// 返回 proceed=true 表示调用方应执行真实探测并随后调用 finish；
+// 返回 proceed=false 时，waitCh 会在当前探测结束后关闭，调用方等待后重新读缓存。
+func (c *readyCache) begin() (proceed bool, waitCh <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running {
+		ch := make(chan struct{})
+		c.waiters = append(c.waiters, ch)
+		return false, ch
+	}
+	c.running = true
+	return true, nil
+}
+
+// finish 写入探测结果并唤醒所有等待者。
+// ttl <= 0（缓存关闭）时不会写入过期时间，get() 始终返回未命中，
+// 因此并发合并只在启用缓存时生效。
+func (c *readyCache) finish(checks []readyCheck, ready bool) {
+	c.mu.Lock()
+	c.checks = checks
+	c.ready = ready
+	if c.ttl > 0 {
+		c.expires = time.Now().Add(c.ttl)
+	}
+	c.running = false
+	waiters := c.waiters
+	c.waiters = nil
+	c.mu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
+}
+
 // handleReadyz 是深度就绪探测端点（/readyz），供负载均衡、K8s readinessProbe
 // 与告警使用。与 /healthz 的「进程存活」不同，它探测上游依赖是否可用：
 //   - CAS：校验端点可达（发起轻量请求，不消耗真实 ST 票据）
@@ -25,6 +91,9 @@ type readyCheck struct {
 //
 // 全部依赖就绪时返回 200 + JSON；任一依赖异常返回 503 + JSON（标明哪个依赖失败）。
 // 探测结果不落地为指标，避免就绪探针污染业务指标。
+//
+// 【v3.7.0 变更】探测结果按 READYZ_CACHE_SEC 缓存（默认 5 秒）并合并并发探测，
+// 避免高频探测反复打上游。缓存命中时响应头会带 X-Readyz-Cache: hit 便于排查。
 func (s *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -32,16 +101,11 @@ func (s *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 就绪探测的上游调用可能较慢，用独立超时保护，避免拖死探测协程。
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-
-	checks := s.readyChecks(ctx)
-	ready := true
-	for _, c := range checks {
-		if !c.OK {
-			ready = false
-		}
+	checks, ready, cached := s.readyzResult(r.Context())
+	if cached {
+		w.Header().Set("X-Readyz-Cache", "hit")
+	} else {
+		w.Header().Set("X-Readyz-Cache", "miss")
 	}
 
 	status := http.StatusOK
@@ -56,6 +120,71 @@ func (s *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		"ready":  ready,
 		"checks": checks,
 	})
+}
+
+// readyzResult 取就绪探测结果：优先读缓存，未命中时执行真实探测（并发合并）。
+// cached 表示本次结果是否来自缓存。
+func (s *server) readyzResult(ctx context.Context) (checks []readyCheck, ready bool, cached bool) {
+	c := &s.readyCache
+
+	// 缓存关闭（READYZ_CACHE_SEC=0）时保持旧行为：每次请求独立探测，不做合并。
+	// 否则并发请求会等待同一个探测，却因缓存被禁用而读不到结果。
+	if c.ttl > 0 {
+		if got, ok, hit := c.get(); hit {
+			return got, ok, true
+		}
+
+		proceed, waitCh := c.begin()
+		if !proceed {
+			// 已有探测在跑：等待其结果后读缓存；若等待期间 ctx 取消则按「不就绪」返回，
+			// 避免探测协程被无限期挂住。
+			select {
+			case <-waitCh:
+			case <-ctx.Done():
+				return []readyCheck{{Name: "readyz", OK: false, Detail: "等待探测结果超时"}}, false, false
+			}
+			if got, ok, hit := c.get(); hit {
+				return got, ok, true
+			}
+			// finish 必然写入缓存，走到这里说明缓存被并发关闭；保守返回不就绪而非重复探测。
+			return []readyCheck{{Name: "readyz", OK: false, Detail: "探测结果不可用"}}, false, false
+		}
+	}
+
+	// 就绪探测的上游调用可能较慢，用独立超时保护，避免拖死探测协程。
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	checks, ready = s.probeReady(probeCtx)
+	// 无论探测成功、失败还是内部 panic，都必须调用 finish：
+	// 否则 running 标记会永久为 true，后续所有探测请求都会一直等待。
+	c.finish(checks, ready)
+	return checks, ready, false
+}
+
+// probeReady 执行一次真实探测，并保证任何 panic 都被就地消化。
+//
+// 为什么必须自己 recover：探测逻辑涉及多层可选接口与类型断言，一旦 panic
+// 而未被捕获，readyCache 的 running 标记会永久停留在 true，导致 /readyz
+// 之后的所有请求都卡在等待中（可用性事故）。
+func (s *server) probeReady(ctx context.Context) (checks []readyCheck, ready bool) {
+	ready = true
+	defer func() {
+		if rec := recover(); rec != nil {
+			if s.logger != nil {
+				s.logger.Error("readyz 探测 panic", "panic", fmt.Sprint(rec))
+			}
+			checks = []readyCheck{{Name: "readyz", OK: false, Detail: "探测过程异常"}}
+			ready = false
+		}
+	}()
+	checks = s.readyChecks(ctx)
+	for _, ck := range checks {
+		if !ck.OK {
+			ready = false
+		}
+	}
+	return checks, ready
 }
 
 // readyChecks 汇总各上游依赖的就绪状态。

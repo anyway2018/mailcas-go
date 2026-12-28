@@ -18,10 +18,10 @@
 - **纯标准库**：`go.mod` 无任何第三方依赖，单二进制 + 单容器，适合学校内网离线编译与部署。
 - **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token（启动时主动预热一次，避免首个请求冷启动）。
 - **离线部署**：打 tag 自动发布多平台预编译二进制与离线部署包（含 arm64，适配国产化服务器），内网无需编译环境即可运行。
-- **安全基线**：只读根文件系统、非 root 运行、丢弃全部 capabilities、TLS 证书校验、结构化脱敏日志、`Cache-Control: no-store` 防重放、`/login` 按 IP 令牌桶限流防刷票。
-- **可观测性**：`/healthz` 存活探活、`/readyz` 深度就绪探测（CAS / 企业微信 / 企业邮）、`/metrics` Prometheus 指标（含耗时 histogram 分位数）、构建版本注入。
-- **一键 HTTPS**：可选 `tls` profile 内置 Nginx + Certbot 容器，自动申请与续期 Let's Encrypt 证书、80 跳 443、`/metrics` 不对外暴露，无需宿主机 cron 或挂载 `docker.sock`。
-- **工程规范**：单元测试（含接口契约测试）、`go vet`、`make check-env`、GitHub Actions CI + Release、Gitee Go CI。
+- **安全基线**：只读根文件系统、非 root 运行、丢弃全部 capabilities、TLS 证书校验、结构化脱敏日志（日志中的客户端 IP 亦脱敏）、`Cache-Control: no-store` 防重放、`/login` 按 IP 令牌桶限流防刷票（默认不信任可伪造的 `X-Forwarded-For`，桶表满时 LRU 淘汰而非拒绝新 IP）、登录链接域名白名单防开放重定向、CAS XML 解析 fuzz 测试、GitHub Action 固定 SHA、容器镜像固定版本。
+- **可观测性**：`/healthz` 存活探活、`/readyz` 深度就绪探测（CAS / 企业微信 / 企业邮，带结果缓存与并发合并）、`/metrics` Prometheus 指标（整链路与**分环节**耗时 histogram、限流器淘汰计数）、构建版本注入。
+- **一键 HTTPS**：可选 `tls` profile 内置 Nginx + Certbot 容器，自动申请与续期 Let's Encrypt 证书、80 跳 443、`/metrics` 与 `/readyz` 不对外暴露，无需宿主机 cron 或挂载 `docker.sock`。
+- **工程规范**：单元测试（含接口契约测试与 fuzz 测试）、`go vet`、`make check-env`、GitHub Actions CI + Release、Gitee Go CI。
 
 ## 快速开始（一校一份，三步上线）
 
@@ -81,11 +81,13 @@ mailcas-go/
 ├── httpclient.go         # 带超时与 TLS 校验的 HTTP 客户端
 ├── token.go              # 并发安全的 token 缓存
 ├── handler.go            # /login 主流程编排 + /healthz
-├── readyz.go             # /readyz 深度就绪探测（CAS / 企业微信 / 企业邮）
+├── readyz.go             # /readyz 深度就绪探测（CAS / 企业微信 / 企业邮）+ 结果缓存
 ├── warmup.go             # 启动时预热 token 缓存，消除首个请求冷启动
-├── ratelimit.go          # /login 按 IP 令牌桶限流中间件
-├── metrics.go            # /metrics Prometheus 指标
+├── ratelimit.go          # /login 按 IP 令牌桶限流中间件（信任模型 / LRU 淘汰 / IP 脱敏）
+├── metrics.go            # /metrics Prometheus 指标（整链路 + 分环节耗时）
 ├── contract_test.go      # MailResolver / LoginTarget 契约测试
+├── cas_fuzz_test.go      # CAS XML 解析模糊测试
+├── hardening_test.go     # 安全加固回归测试（白名单 / panic 兜底 / ctx 锁 / 新配置项）
 ├── *_test.go             # 单元测试
 ├── Makefile              # build / dist / test / vet / fmt / check-env / docker-*
 ├── Dockerfile            # 多阶段构建，静态二进制，版本注入
@@ -94,6 +96,7 @@ mailcas-go/
 ├── deploy/               # HTTPS 运行时挂载目录（证书/ACME 验证/Nginx 配置模板）+ prometheus/alerts.yml 告警规则
 ├── .github/workflows/ci.yml      # GitHub Actions CI：vet / test / build / docker build
 ├── .github/workflows/release.yml # GitHub Actions Release：多平台二进制 + 离线部署包
+├── .github/dependabot.yml        # 定期提示更新已固定 SHA 的 Action 与基础镜像
 ├── .workflow/ci.yml      # Gitee Go CI：gofmt / vet / test / build
 ├── go.mod
 ├── README.md             # 本文件
@@ -127,7 +130,9 @@ mailcas-go/
 - `.env` 含明文密钥，**不要提交到 Git**，权限设为 `600`。
 - 上线前轮换从旧服务器拷贝出的全部密钥（企业微信自建应用 secret、企业邮 login_secret）。
 - CAS 的 `service` URL（即 `PUBLIC_BASE_URL + LOGIN_PATH`）需在 CAS 服务端登记为可信；`CAS_BASE_URL`、`CAS_LOGIN_PATH`、`CAS_VALIDATE_PATH` 务必与本校 CAS 实际部署一致。
-- `/metrics` 建议用 Nginx 拒绝外网访问，仅对内网监控开放。
+- `/metrics` 与 `/readyz` 建议用 Nginx 拒绝外网访问，仅对内网监控开放（`/readyz` 每次探测都会真实请求上游）。
+- 建议配置 `TARGET_URL_ALLOW_HOSTS`（登录链接域名白名单），防止上游被劫持时发生开放重定向。
+- 若前置 Nginx 并希望按真实客户端 IP 限流，需确认 8080 仅对 Nginx 可达、Nginx 用 `$remote_addr` **覆盖**写入 `X-Forwarded-For`，再设 `TRUST_PROXY=true`；否则保持默认 `false`。
 
 ## 许可证
 

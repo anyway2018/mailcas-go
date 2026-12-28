@@ -1,0 +1,22 @@
+# Dependabot：定期检查 GitHub Actions 与 Docker 基础镜像的可用更新。
+#
+# 为什么需要：本仓库的第三方 Action 已固定到完整 commit SHA（防供应链投毒），
+# 但固定 SHA 意味着不会自动获得安全补丁。Dependabot 会定期提 PR 更新 SHA，
+# 由维护者审核后合并，兼顾「可复现」与「及时修补」。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    labels:
+      - dependencies
+      - github-actions
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    labels:
+      - dependencies
+      - docker

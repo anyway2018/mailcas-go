@@ -82,7 +82,7 @@ func TestValidateCASTicketCases(t *testing.T) {
 				CASLoginPath:    "/login",
 				CASValidatePath: "/serviceValidate",
 			}
-			uid, err := validateCASTicket(context.Background(), srv.Client(), cfg, "ST-123")
+			identity, err := validateCASIdentity(context.Background(), srv.Client(), cfg, "ST-123")
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v, wantErr=%v", err, tc.wantErr)
 			}
@@ -90,6 +90,7 @@ func TestValidateCASTicketCases(t *testing.T) {
 			if tc.wantErrText != "" && !strings.Contains(err.Error(), tc.wantErrText) {
 				t.Fatalf("错误信息应含 %q，实际: %v", tc.wantErrText, err)
 			}
+			uid := identity.UID
 			if !tc.wantErr && uid != tc.wantUID {
 				t.Fatalf("uid=%q, want %q", uid, tc.wantUID)
 			}
@@ -111,7 +112,7 @@ func TestValidateCASTicketNonOK(t *testing.T) {
 			CASBaseURL:      srv.URL,
 			CASValidatePath: "/serviceValidate",
 		}
-		_, err := validateCASTicket(context.Background(), srv.Client(), cfg, "ST-123")
+		_, err := validateCASIdentity(context.Background(), srv.Client(), cfg, "ST-123")
 		if err == nil {
 			t.Fatalf("HTTP %d 应报错", code)
 		}
@@ -124,7 +125,7 @@ func TestValidateCASTicketNonOK(t *testing.T) {
 
 // TestValidateCASTicketNoTicketLeak 锁定 cas.go 中票据脱敏：
 // 网络错误时 net/http 会把含 ticket 的完整 URL 写进 *url.Error，
-// validateCASTicket 必须在包装前脱敏，否则一次性 CAS 票据会随日志泄露。
+// validateCASIdentity 必须在包装前脱敏，否则一次性 CAS 票据会随日志泄露。
 // 旧版只测了 getJSON 侧的 corpsecret 脱敏，CAS 侧完全无覆盖。
 func TestValidateCASTicketNoTicketLeak(t *testing.T) {
 	const ticket = "ST-SECRET-TICKET-VALUE"
@@ -141,7 +142,7 @@ func TestValidateCASTicketNoTicketLeak(t *testing.T) {
 		CASBaseURL:      "https://cas.example.edu.cn",
 		CASValidatePath: "/serviceValidate",
 	}
-	_, err := validateCASTicket(context.Background(), client, cfg, ticket)
+	_, err := validateCASIdentity(context.Background(), client, cfg, ticket)
 	if err == nil {
 		t.Fatal("网络错误应返回错误")
 	}
@@ -183,7 +184,8 @@ func TestValidateCASTicketXXESafe(t *testing.T) {
 			CASBaseURL:      srv.URL,
 			CASValidatePath: "/serviceValidate",
 		}
-		uid, err := validateCASTicket(context.Background(), srv.Client(), cfg, "ST-123")
+		identity, err := validateCASIdentity(context.Background(), srv.Client(), cfg, "ST-123")
+		uid := identity.UID
 		if err == nil {
 			// 解析成功也不允许把文件内容当 uid 返回
 			if strings.Contains(uid, "root:") || strings.Contains(uid, "/etc/passwd") {

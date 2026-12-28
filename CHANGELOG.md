@@ -1,5 +1,50 @@
 # 变更记录
 
+## v3.7.0 — 安全加固与可观测性补全
+
+> 本版本为**安全加固**版本：所有既有 Prometheus 指标名与 `stage` 取值保持不变，但有若干**行为变化**（限流超限由 `429` 改为 `302` 兜底、默认不再信任转发头、`/readyz` 增加缓存等），升级前请阅读 `docs/04` 的「6.3 v3.7.0 告警与行为迁移对照表」。
+
+### P0（可被直接利用 / 影响可用性）
+
+- **【安全】修复限流可被伪造 `X-Forwarded-For` 绕过**：`clientIP` 原无条件取 XFF **最左侧**地址，而该头是明文请求头、客户端可任意伪造——攻击者每次换一个伪造值即可①绕过限流（每次落到新桶、满桶放行）；②用伪造 IP 填满 `RATE_LIMIT_MAX_IPS` 桶表。现新增 `TRUST_PROXY`（默认 `false`）：默认只用 `RemoteAddr`，完全忽略转发头；显式信任时取 XFF **最右侧**（最近一跳可信代理写入）而非可伪造的最左侧。Nginx 模板同步由 `$proxy_add_x_forwarded_for`（追加客户端自带值）改为 `$remote_addr` **覆盖**写入。
+- **【可用性】修复「填满 IP 表 = 全站拒绝服务」**：桶表达到 `maxIPs` 时原实现**直接拒绝新 IP**，攻击者只需用大量伪造 IP 填满桶表，之后所有真实师生都会因「新建桶被拒」而失败。现改为淘汰最久未访问的桶（LRU），淘汰次数计入新指标 `mailcas_sso_limiter_evicted_total`。
+- **【安全】`/readyz` 不再对外暴露与反复打上游**：`/readyz` 每次探测都会真实请求 CAS 与上游 token 接口，原先既未被 Nginx 拦截、又无限流与缓存，等于给攻击者一个「免费打上游」的放大器。现新增结果缓存（`READYZ_CACHE_SEC`，默认 5 秒）与并发合并（同一时刻只有一个探测真正执行），响应头 `X-Readyz-Cache: hit|miss` 标明来源；Nginx 模板新增 `location = /readyz { return 403; }`。
+- **【体验】限流超限不再返回裸 `429` 错误页**：与项目「绝不向用户暴露错误页」的原则冲突。现改为 `302` 到 `FALLBACK_URL`（保留 `Retry-After` 头、`mailcas_sso_rejected_total` 指标与 WARN 日志）。
+
+### P1（限流粒度、清理策略、死代码、覆盖率）
+
+- **【限流】无凭据请求不再消耗令牌**：未携带 `ticket` 的请求只会 302 到认证中心登录页、不触发任何上游调用，原先却与真实登录请求共用同一令牌桶，误点入口/爬虫扫描会挤占真实登录额度。新增可选接口 `credentialDetector`（`casAuthenticator` 已实现），未实现的第三方认证仍退回「全部限流」的旧行为。
+- **【限流】`reap` 阈值与扫描周期分离**：原实现两者都是 1 分钟，「刚过期就扫描」的无效清理偏多，且桶过期后仍占用内存直到下一轮扫描。现改为 `idleTTL=10 分钟` / `reapInterval=5 分钟`。
+- **【可维护】删除死代码 `validateCASTicket`**：该薄封装自 v3.6.0 起已无生产调用方（仅测试引用），已删除并把相关测试改为直接验证 `validateCASIdentity`；XML 解析逻辑抽取为独立的 `parseCASResponse`，便于 fuzz 覆盖。
+- **【测试】补齐零覆盖路径**：新增三个工厂函数（`newAuthenticator` / `newMailResolver` / `newLoginTarget`）的合法与非法分支、`reap` 清理、桶表 LRU 淘汰、无凭据请求放行、限流 302 兜底、`maskIP` 脱敏等用例。
+
+### P2（传输层与可观测性）
+
+- **【性能】启用 HTTP/2 并放大连接池**：自定义 `http.Transport` 未开启 `ForceAttemptHTTP2`，即使上游支持也会退化为 HTTP/1.1；`MaxIdleConnsPerHost` 仅 20，而所有上游调用都集中在企业微信/企业邮两个 host 上，连接无法复用会显著放大 TLS 握手成本。现开启 HTTP/2，`MaxIdleConns=100` / `MaxIdleConnsPerHost=64`。
+- **【并发】token 刷新锁支持 ctx 取消**：`lockRefresh` 原用 `sync.Mutex`，等待锁的 goroutine 无法响应请求取消/超时——上游 `gettoken` 一旦卡住，后续所有请求会一直排队。改为容量 1 的信号量，ctx 已取消时确定性返回错误（显式先判 `ctx.Err()`，避免 select 随机命中）。
+- **【可观测性】新增分环节耗时指标**：`mailcas_sso_stage_duration_ms{stage="authenticate|resolve|get_login_url"}`（histogram，含成功与失败请求），用于定位「整链路慢到底慢在哪一环」。`stage` 使用逻辑环节名而非实现名，切换认证协议不会让曲线断档。
+
+### P3（供应链与纵深防御）
+
+- **【供应链】GitHub Action 固定到完整 commit SHA**：`ci.yml` / `release.yml` 中 `actions/checkout`、`actions/setup-go`、`actions/upload-artifact`、`actions/download-artifact`、`softprops/action-gh-release` 全部固定 SHA（版本号写在注释），防止上游 tag 被移动/劫持导致在 CI 中执行恶意代码；新增 `.github/dependabot.yml` 定期提示更新。
+- **【供应链】容器镜像固定版本**：`certbot/certbot:latest` 改为 `certbot/certbot:v5.12.1`（可用 `CERTBOT_IMAGE` 覆盖），`nginx` 改为 `${NGINX_IMAGE:-nginx:1.27-alpine}`。证书续期是无人值守的常驻任务，浮动标签可能在毫无感知的情况下引入破坏性变更。
+- **【安全】新增登录链接域名白名单**：主流程会把登录目标返回的 `login_url` 直接 302 给浏览器，上游被劫持即构成开放重定向。新增 `TARGET_URL_ALLOW_HOSTS`（支持子域后缀匹配，不会被 `exmail.qq.com.evil.com` 这类后缀伪造绕过），校验不通过时跳兜底并计入 `get_login_url` 失败；未配置时只做「绝对 http(s) URL + 非空主机」基本校验并在启动时告警。
+- **【安全】弱安全姿态启动告警**：`PUBLIC_BASE_URL` / `CAS_BASE_URL` / `FALLBACK_URL` 使用 `http://`、未配置链接白名单、关闭应用层限流时，启动日志打印 WARN（不阻断启动），避免运维长期无感运行在弱安全姿态。
+- **【隐私】日志中的客户端 IP 脱敏**：限流日志原记录完整 IP，现脱敏为 `203.0.113.x`（IPv6 保留前 3 组），保留「是否同一网段/同一出口」的排障能力。
+- **【安全】限制请求头大小**：`http.Server` 设置 `MaxHeaderBytes: 64 KiB`（Go 默认 1 MiB），本服务只接受浏览器 302 跳转，超大头部只会消耗内存与解析时间。
+- **【健壮性】panic 不再向用户暴露 500**：登录入口（`LOGIN_PATH` 与根路径）panic 时 302 到 `FALLBACK_URL`；`/healthz` / `/readyz` / `/metrics` 仍如实返回 500（掩盖故障会误导监控）。
+- **【测试】新增 CAS XML 模糊测试**：`cas_fuzz_test.go` 锁定「任意输入不得 panic / 不得 XXE / 解析失败不得返回半成品身份」三条属性（本地 25 秒约 300 万次执行通过）。
+
+### 验证
+
+- `gofmt -l .` 无输出、`go vet ./...` 通过、`go test -race ./...` 全绿、覆盖率 **86.9%**（v3.6.0 为 82.8%）。
+- `go test -run=^$ -fuzz=FuzzParseCASResponse -fuzztime=25s` 通过（约 305 万次执行，无 panic / 无 XXE / 无半成品身份）。
+- 全部 YAML（Prometheus 告警规则、compose、workflows、dependabot）语法校验通过。
+
+### 文档
+
+- `.env.example`、`docs/00`（新增 `TRUST_PROXY` / `READYZ_CACHE_SEC` / `TARGET_URL_ALLOW_HOSTS`、限流信任模型、启动告警、链接白名单）、`docs/01`（流程图补链接校验、文件职责表、fuzz 用法）、`docs/02`（Nginx 覆盖式 XFF、`/readyz` 拦截、自检清单）、`docs/04`（新指标、`/readyz` 缓存、v3.7.0 迁移对照表）、`deploy/prometheus/alerts.yml`（限流器淘汰、分环节 P99）、`README.md` 全部同步。
+
 ## v3.6.0 — 三层接口化 + 启动预热 + 离线发布
 
 - **【架构】补齐三层可插拔点**：新增 `identity.go`（`Identity` 认证结果，与协议无关）、`auth.go`（`Authenticator` 接口 + `casAuthenticator`）、`target.go`（`LoginTarget` 接口 + `targetProber` 可选接口）。`handler.go` 的 `server` 三层依赖均改为接口注入，主流程不再硬编码 CAS 与腾讯企业邮。新增配置项 `AUTH_PROVIDER`（默认 `cas`）与 `MAIL_TARGET`（默认 `tencent`），均带白名单校验。

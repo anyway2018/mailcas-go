@@ -64,6 +64,9 @@ func main() {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		// 限制请求头总大小：本服务只接受浏览器 302 跳转，请求头不可能很大。
+		// Go 默认 1 MiB，攻击者可用超大头部消耗内存与解析时间。
+		MaxHeaderBytes: 64 << 10, // 64 KiB
 	}
 
 	// 先真正监听端口再打印启动日志，避免端口被占用时先打出「启动」再报错、误导运维。
@@ -85,6 +88,10 @@ func main() {
 			"listen", cfg.ListenAddr,
 		)
 		logger.Info("运行配置摘要", cfg.summary()...)
+		// 安全/配置风险提示（不阻断启动），避免运维在弱安全姿态下长期无感运行
+		for _, w := range cfg.startupWarnings() {
+			logger.Warn("启动配置提示", "detail", w)
+		}
 		if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
@@ -137,7 +144,12 @@ func newLogger(level string) *slog.Logger {
 }
 
 // recoverMiddleware 兜住 handler 中未预料的 panic，避免单个请求拖垮整个进程。
-// 记录错误日志并返回 500，而不是让 net/http 直接关闭连接。
+//
+// 响应策略与项目原则一致——**绝不向用户暴露错误页**：
+//   - 登录入口（LOGIN_PATH 与根路径）panic 时 302 到 FALLBACK_URL，
+//     用户看到的仍是邮箱登录页，而不是 500 白页；
+//   - 内建运维端点（/healthz、/readyz、/metrics）panic 时仍返回 500，
+//     因为这些端点的语义就是「如实反映进程状态」，用 302 掩盖故障会误导监控。
 func recoverMiddleware(srv *server, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -146,9 +158,22 @@ func recoverMiddleware(srv *server, next http.Handler) http.Handler {
 					"path", r.URL.Path,
 					"panic", fmt.Sprint(rec),
 				)
+				if srv.cfg != nil && srv.cfg.FallbackURL != "" && isLoginRequest(srv.cfg, r.URL.Path) {
+					noStoreRedirect(w, r, srv.cfg.FallbackURL)
+					return
+				}
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 			}
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isLoginRequest 判断请求路径是否属于登录入口（LOGIN_PATH 或根路径兜底）。
+func isLoginRequest(cfg *Config, path string) bool {
+	if path == cfg.LoginPath {
+		return true
+	}
+	// LOGIN_PATH 为 "/" 时根路径即登录入口；非 "/" 时 main.go 也把根路径指向登录入口
+	return path == "/"
 }

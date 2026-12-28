@@ -74,8 +74,12 @@ groups:
           description: >-
             近 5 分钟失败速率 {{ $value | printf "%.2f" }} 次/秒。
             通常为企业邮凭据失效或账号异常，会直接导致用户无法进入邮箱。
+            v3.7.0 起还包含「login_url 未通过 TARGET_URL_ALLOW_HOSTS 白名单校验」，
+            请结合日志关键词「login_url 校验失败」区分。
 
       # ---------- 限流 ----------
+      # 注意（v3.7.0）：超限请求现在返回 302 到 FALLBACK_URL（不再返回 429），
+      # 因此不能再按 HTTP 状态码判断被限流，请统一使用本指标。
       - alert: MailcasRateLimitRejected
         expr: rate(mailcas_sso_rejected_total[5m]) > 1
         for: 5m
@@ -88,6 +92,21 @@ groups:
             可能是恶意刷票，也可能是校园网 NAT 集中出口导致正常集中登录被误限，
             后者需按 docs/00「限流调参指引」调大 RATE_LIMIT_BURST。
 
+      # 限流器 IP 表溢出：来源 IP 数量超过 RATE_LIMIT_MAX_IPS，或存在扫描/伪造流量。
+      # v3.7.0 起桶表满时淘汰最久未访问的桶（不再拒绝新 IP），因此本指标只表示
+      # 「内存保护生效」，不直接影响可用性；但持续增长说明阈值偏小或存在异常流量。
+      - alert: MailcasLimiterEvicting
+        expr: rate(mailcas_sso_limiter_evicted_total[10m]) > 0.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "限流器 IP 表持续溢出（{{ $labels.school }}）"
+          description: >-
+            近 10 分钟淘汰速率 {{ $value | printf "%.2f" }} 次/秒。
+            来源 IP 数量已超过 RATE_LIMIT_MAX_IPS，请评估调大该值，
+            并确认是否存在扫描/伪造来源 IP 的流量。
+
       # ---------- 性能 ----------
       - alert: MailcasP99LatencyHigh
         expr: histogram_quantile(0.99, rate(mailcas_sso_duration_ms_bucket[5m])) > 3000
@@ -98,7 +117,28 @@ groups:
           summary: "单点登录 P99 耗时过高（{{ $labels.school }}）"
           description: >-
             P99 耗时 {{ $value | printf "%.0f" }} 毫秒（阈值 3000）。
-            上游（CAS / 企业微信 / 企业邮）响应变慢，建议结合日志 elapsed_ms 定位慢在哪一环。
+            上游（CAS / 企业微信 / 企业邮）响应变慢，建议结合分环节指标
+            mailcas_sso_stage_duration_ms 定位慢在哪一环。
+
+      # 分环节耗时（v3.7.0 新增）：直接指出慢在认证、映射还是换取登录链接。
+      - alert: MailcasStageP99LatencyHigh
+        expr: histogram_quantile(0.99, sum by (stage, le) (rate(mailcas_sso_stage_duration_ms_bucket[5m]))) > 2000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "单点登录环节 {{ $labels.stage }} P99 耗时过高（{{ $labels.school }}）"
+          description: >-
+            环节 {{ $labels.stage }} 的 P99 耗时 {{ $value | printf "%.0f" }} 毫秒（阈值 2000）。
+            authenticate → CAS 校验；resolve → 企业微信通讯录查询；
+            get_login_url → 企业邮换取一次性链接。
+
+      # ---------- 登录链接安全（v3.7.0 说明） ----------
+      # login_url 未通过域名白名单校验时，同样计入 get_login_url 失败（见上方
+      # MailcasGetLoginURLFailureSpike），因此不再单独设指标告警；
+      # 请按日志关键词「login_url 校验失败」检索区分：
+      #   - 域名未加入 TARGET_URL_ALLOW_HOSTS → 配置遗漏，补配置即可；
+      #   - 域名异常（非本校企业邮域名）→ 疑似上游被劫持，属安全事件，需立即核查。
 
       # ---------- 流量异常（可选，默认注释） ----------
       # 夜间无流量或流量突降可能意味着入口链接失效、证书过期导致用户无法访问。

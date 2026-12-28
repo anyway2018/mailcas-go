@@ -48,7 +48,10 @@ func (e *exmailClient) accessToken(ctx context.Context, stale string) (string, e
 		}
 	}
 
-	unlock := e.cache.lockRefresh()
+	unlock, err := e.cache.lockRefresh(ctx)
+	if err != nil {
+		return "", fmt.Errorf("等待 token 刷新锁失败: %w", err)
+	}
 	defer unlock()
 
 	// 等待刷新锁期间，其他 goroutine 可能已写入新 token：

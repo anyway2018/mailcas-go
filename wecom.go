@@ -121,7 +121,10 @@ func (r *wecomResolver) accessToken(ctx context.Context, stale string) (string, 
 		}
 	}
 
-	unlock := r.cache.lockRefresh()
+	unlock, err := r.cache.lockRefresh(ctx)
+	if err != nil {
+		return "", fmt.Errorf("等待 token 刷新锁失败: %w", err)
+	}
 	defer unlock()
 
 	// 等待刷新锁期间，其他 goroutine 可能已写入新 token：

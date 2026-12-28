@@ -33,16 +33,6 @@ type casServiceResponse struct {
 	} `xml:"authenticationFailure"`
 }
 
-// validateCASTicket 用 ST 向 CAS 校验，成功只返回身份标识（通常是工号）。
-// 保留该签名以兼容既有调用方；需要 CAS 属性时请使用 validateCASIdentity。
-func validateCASTicket(ctx context.Context, client *http.Client, cfg *Config, ticket string) (string, error) {
-	identity, err := validateCASIdentity(ctx, client, cfg, ticket)
-	if err != nil {
-		return "", err
-	}
-	return identity.UID, nil
-}
-
 // validateCASIdentity 用 ST 向 CAS 校验，成功返回 UID 与 CAS 3.0 属性集合。
 // 返回类型为中立的 Identity（定义见 identity.go），使调用方与 CAS 协议解耦。
 func validateCASIdentity(ctx context.Context, client *http.Client, cfg *Config, ticket string) (Identity, error) {
@@ -70,9 +60,18 @@ func validateCASIdentity(ctx context.Context, client *http.Client, cfg *Config, 
 		return Identity{}, fmt.Errorf("CAS 校验返回 HTTP %d", resp.StatusCode)
 	}
 
-	// 用 xml.Decoder 而非 xml.Unmarshal，显式声明 Strict 模式。
-	// 说明：Go 的 encoding/xml 默认不解析任何外部实体（含外部 DTD），
-	// 因此天然免疫 XXE；Strict=true 进一步拒绝语法不规范的输入。
+	return parseCASResponse(body)
+}
+
+// parseCASResponse 解析 CAS /serviceValidate 的 XML 响应体，返回身份信息。
+//
+// 独立成函数（而非内联在 validateCASIdentity 中）的目的：让 XML 解析这一
+// 「处理不可信输入」的核心逻辑可被 fuzz 测试直接覆盖（见 cas_fuzz_test.go），
+// 无需为每个用例启动 HTTP 服务。
+//
+// 安全说明：Go 的 encoding/xml 默认不解析任何外部实体（含外部 DTD），
+// 因此天然免疫 XXE；这里显式声明 Strict=true，进一步拒绝语法不规范的输入。
+func parseCASResponse(body []byte) (Identity, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(body))
 	decoder.Strict = true
 

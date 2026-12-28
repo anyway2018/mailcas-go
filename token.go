@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -14,9 +15,13 @@ import (
 // 保证同一时刻最多只有一个 goroutine 真正请求上游，其余等待后直接复用缓存。
 type tokenCache struct {
 	mu        sync.Mutex
-	refreshMu sync.Mutex // 串行化刷新，避免惊群
 	token     string
 	expiresAt time.Time
+
+	// refreshOnce 惰性初始化 refreshCh，使 tokenCache 的零值即可直接使用
+	// （项目内多处使用 &tokenCache{} 字面量构造）。
+	refreshOnce sync.Once
+	refreshCh   chan struct{} // 容量为 1 的信号量，替代 sync.Mutex 以支持 ctx 取消
 }
 
 func (c *tokenCache) get() string {
@@ -42,10 +47,27 @@ func (c *tokenCache) invalidate() {
 	c.expiresAt = time.Time{}
 }
 
-// lockRefresh 获取刷新锁。调用方在持锁期间完成「二次 get 检查 + 上游刷新 + set」。
+// lockRefresh 获取刷新锁，返回解锁函数。
+//
+// 调用方在持锁期间完成「二次 get 检查 + 上游刷新 + set」。
 // 等待锁的 goroutine 拿到锁后会重新 get，命中刚写入的缓存则无需再刷上游，
 // 从而把并发刷新收敛为一次。
-func (c *tokenCache) lockRefresh() func() {
-	c.refreshMu.Lock()
-	return c.refreshMu.Unlock
+//
+// 【v3.7.0 变更】锁改为可被 ctx 取消：旧实现用 sync.Mutex，等待锁的 goroutine
+// 无法响应请求取消/超时——一旦上游 gettoken 卡住，后续所有请求都会一直排队，
+// 直到客户端断开也无法及时释放。现在 ctx 已取消时立即返回错误，不再无限等待。
+func (c *tokenCache) lockRefresh(ctx context.Context) (func(), error) {
+	// 先显式检查：ctx 已取消时必须确定性地返回错误。
+	// 若只靠 select，锁空闲与 ctx.Done() 同时就绪会随机命中其中一支，
+	// 导致「ctx 已取消必须报错」的契约出现偶发失败。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.refreshOnce.Do(func() { c.refreshCh = make(chan struct{}, 1) })
+	select {
+	case c.refreshCh <- struct{}{}:
+		return func() { <-c.refreshCh }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

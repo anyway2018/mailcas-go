@@ -15,13 +15,21 @@ import (
 
 // newHTTPClient 构造带超时与证书校验的 HTTP 客户端。
 // 相比旧版 PHP curl_get（无超时、不校验证书），这里默认开启 TLS 证书校验并设置超时。
+//
+// 连接池与协议：
+//   - ForceAttemptHTTP2：自定义 Transport 若不显式开启，即使上游支持 HTTP/2 也会
+//     退化为 HTTP/1.1，在高并发下多一次连接建立与队头阻塞。
+//   - MaxIdleConnsPerHost：默认 2 对本项目远远不够——所有上游调用都集中在
+//     企业微信/企业邮两个 host 上，连接无法复用会显著放大 TLS 握手成本。
+//     这里按「300 人同时登录、单次请求含 2~3 个上游调用」的量级留足余量。
 func newHTTPClient(timeout time.Duration) *http.Client {
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 		},
-		MaxIdleConns:          50,
-		MaxIdleConnsPerHost:   20,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,

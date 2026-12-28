@@ -34,6 +34,20 @@ type Authenticator interface {
 	Authenticate(ctx context.Context, r *http.Request) (Identity, error)
 }
 
+// credentialDetector 是 Authenticator 的**可选**扩展接口：判断请求是否已携带认证凭据。
+//
+// 用途：限流中间件据此区分「尚未开始认证的纯跳转请求」与「真正会触发上游校验的请求」。
+// 未携带凭据的请求只会 302 到认证中心登录页，不产生任何上游调用，
+// 因此不应消耗限流令牌——否则误点入口/爬虫扫描会挤占真实登录请求的额度。
+//
+// 之所以设计为可选接口而非 Authenticator 的必需方法：避免破坏既有第三方实现。
+// 未实现本接口时，限流中间件退回「对所有 /login 请求限流」的旧行为。
+type credentialDetector interface {
+	// HasCredential 返回本次请求是否已携带可校验的凭据（票据 / code / 断言等）。
+	// 必须是无副作用的纯判断，不得发起任何网络调用。
+	HasCredential(r *http.Request) bool
+}
+
 // newAuthenticator 按配置选择认证协议实现。
 // 新增协议（如 OIDC / SAML）只需实现 Authenticator 并在此注册，主流程无需改动。
 func newAuthenticator(cfg *Config, client *http.Client) (Authenticator, error) {
@@ -64,4 +78,10 @@ func (a *casAuthenticator) Authenticate(ctx context.Context, r *http.Request) (I
 		return Identity{}, errNoCredential
 	}
 	return validateCASIdentity(ctx, a.client, a.cfg, ticket)
+}
+
+// HasCredential 实现 credentialDetector 接口：仅当查询参数带非空 ticket 时才算携带凭据。
+// 纯本地判断，不发起任何网络调用。
+func (a *casAuthenticator) HasCredential(r *http.Request) bool {
+	return r.URL.Query().Get("ticket") != ""
 }

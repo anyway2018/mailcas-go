@@ -26,15 +26,23 @@ server {
     proxy_read_timeout    20s;
     proxy_send_timeout    20s;
 
-    # 指标接口不对外暴露，仅允许本机/内网监控通过 mailcas:8080 抓取
+    # 运维端点不对外暴露，仅允许本机/内网监控通过 mailcas:8080 直接访问：
+    #   /metrics —— 暴露业务指标；
+    #   /readyz  —— 每次探测都会真实请求 CAS 与上游 token 接口，
+    #               对外开放等于给攻击者一个「免费打上游」的放大器。
     location = /metrics { return 403; }
+    location = /readyz  { return 403; }
 
     location / {
         # 走 compose 内网服务名，即使 mailcas 8080 仅绑定回环也可访问
         proxy_pass http://mailcas:8080;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        # 【安全要点】用 $remote_addr **覆盖**而非 $proxy_add_x_forwarded_for 追加。
+        # 追加会把客户端自带的 X-Forwarded-For 原样透传，应用侧若信任该头，
+        # 攻击者每次伪造一个值即可绕过按 IP 的限流，甚至填满限流器 IP 表。
+        # 覆盖写入后，转发头中的值就是 Nginx 实际看到的连接来源，不可伪造。
+        proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
