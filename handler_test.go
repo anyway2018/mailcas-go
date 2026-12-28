@@ -256,8 +256,8 @@ func TestLoginFlowAccountDisabled(t *testing.T) {
 				t.Fatalf("status=%d 不应换取一次性登录链接", status)
 			}
 			// 计入 resolve 失败，且不得计入成功
-			if got := srv.metrics.resolveFail.Load(); got != 1 {
-				t.Errorf("status=%d 应计入 resolveFail=1，实际 %d", status, got)
+			if got := srv.metrics.failureCount("resolve"); got != 1 {
+				t.Errorf("status=%d 应计入 resolve 失败=1，实际 %d", status, got)
 			}
 			if got := srv.metrics.success.Load(); got != 0 {
 				t.Errorf("status=%d 不得计入 success，实际 %d", status, got)
@@ -267,7 +267,7 @@ func TestLoginFlowAccountDisabled(t *testing.T) {
 }
 
 // TestLoginFlowResolveFailure 覆盖 handler.go 的 resolve 失败分支（此前零覆盖）：
-// 必须 302 到兜底地址、带 no-store、计入 resolveFail，且绝不暴露 500。
+// 必须 302 到兜底地址、带 no-store、计入 resolve 失败，且绝不暴露 500。
 func TestLoginFlowResolveFailure(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/serviceValidate" {
@@ -311,14 +311,14 @@ func TestLoginFlowResolveFailure(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
 		t.Errorf("兜底跳转必须禁止缓存，实际 Cache-Control=%q", cc)
 	}
-	if got := srv.metrics.resolveFail.Load(); got != 1 {
-		t.Errorf("应计入 resolveFail=1，实际 %d", got)
+	if got := srv.metrics.failureCount("resolve"); got != 1 {
+		t.Errorf("应计入 resolve 失败=1，实际 %d", got)
 	}
 	if got := srv.metrics.success.Load(); got != 0 {
 		t.Errorf("不得计入 success，实际 %d", got)
 	}
-	if got := srv.metrics.casFail.Load(); got != 0 {
-		t.Errorf("CAS 阶段成功，不应计入 casFail，实际 %d", got)
+	if got := srv.metrics.failureCount("cas"); got != 0 {
+		t.Errorf("CAS 阶段成功，不应计入 cas 失败，实际 %d", got)
 	}
 }
 
@@ -388,8 +388,8 @@ func TestLoginFlowExmailFailure(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
 		t.Errorf("兜底跳转必须禁止缓存，实际 Cache-Control=%q", cc)
 	}
-	if got := srv.metrics.exmailFail.Load(); got != 1 {
-		t.Errorf("应计入 exmailFail=1，实际 %d", got)
+	if got := srv.metrics.failureCount("get_login_url"); got != 1 {
+		t.Errorf("应计入 get_login_url 失败=1，实际 %d", got)
 	}
 	if got := srv.metrics.success.Load(); got != 0 {
 		t.Errorf("不得计入 success，实际 %d", got)

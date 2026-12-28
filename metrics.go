@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -12,22 +14,37 @@ import (
 // 分桶基于「成功登录」的整链路耗时：CAS 校验 + 邮箱映射 + 换取 login_url。
 var durationBucketsMS = []float64{50, 100, 200, 400, 800, 1500, 3000, 5000, 10000}
 
+// knownStages 是已知失败环节，初始化时预置以保证 /metrics 输出稳定
+// （即使计数为 0 也输出，避免告警规则因指标缺失而无法计算 rate）。
+// 认证环节的实际取值来自 Authenticator.Name()，当前 AUTH_PROVIDER=cas 即 "cas"。
+var knownStages = []string{"cas", "resolve", "get_login_url"}
+
 // metrics 以原子计数记录关键运行指标，供 Prometheus 抓取与告警。
 // 只记录聚合计数，绝不包含 uid、邮箱、token 等任何个体或敏感信息。
 type metrics struct {
-	success     atomic.Int64
-	casFail     atomic.Int64
-	resolveFail atomic.Int64
-	exmailFail  atomic.Int64
-	rejected    atomic.Int64 // 被限流拒绝的请求数
+	success  atomic.Int64
+	rejected atomic.Int64 // 被限流拒绝的请求数
 
-	durationMS    atomic.Int64   // 成功请求的累计耗时（毫秒），用于平均值
+	durationMS    atomic.Int64   // 成功请求的累计耗时（毫秒）
 	durationCount atomic.Int64   // 成功请求总数
 	buckets       []atomic.Int64 // 耗时直方图分桶累计计数（含 +Inf）
+
+	// failures 按环节名记录失败次数。使用 map 而非固定字段，是为了避免
+	// 接入新认证协议/新目标后 incFailure 收到未知 stage 时被静默丢弃——
+	// 那会导致告警漏报且极难排查。
+	mu       sync.Mutex
+	failures map[string]*atomic.Int64
 }
 
 func newMetrics() *metrics {
-	return &metrics{buckets: make([]atomic.Int64, len(durationBucketsMS)+1)}
+	m := &metrics{
+		buckets:  make([]atomic.Int64, len(durationBucketsMS)+1),
+		failures: make(map[string]*atomic.Int64, len(knownStages)),
+	}
+	for _, s := range knownStages {
+		m.failures[s] = &atomic.Int64{}
+	}
+	return m
 }
 
 func (m *metrics) incSuccess(elapsedMS int64) {
@@ -50,15 +67,21 @@ func (m *metrics) observeDuration(elapsedMS int64) {
 	m.buckets[idx].Add(1)
 }
 
+// incFailure 记录指定环节的失败次数。
+// stage 由调用方传入（认证环节取 Authenticator.Name()），未知 stage 会动态新增，
+// 不会被丢弃，保证新协议接入后告警规则仍能覆盖。
 func (m *metrics) incFailure(stage string) {
-	switch stage {
-	case "cas":
-		m.casFail.Add(1)
-	case "resolve":
-		m.resolveFail.Add(1)
-	case "get_login_url":
-		m.exmailFail.Add(1)
+	if stage == "" {
+		return
 	}
+	m.mu.Lock()
+	c, ok := m.failures[stage]
+	if !ok {
+		c = &atomic.Int64{}
+		m.failures[stage] = c
+	}
+	m.mu.Unlock()
+	c.Add(1)
 }
 
 // incRejected 记录被限流拒绝的请求数。
@@ -83,9 +106,11 @@ func (m *metrics) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 	fmt.Fprintf(w, "# HELP mailcas_sso_failure_total 各环节失败次数\n")
 	fmt.Fprintf(w, "# TYPE mailcas_sso_failure_total counter\n")
-	fmt.Fprintf(w, "mailcas_sso_failure_total{stage=\"cas\"} %d\n", m.casFail.Load())
-	fmt.Fprintf(w, "mailcas_sso_failure_total{stage=\"resolve\"} %d\n", m.resolveFail.Load())
-	fmt.Fprintf(w, "mailcas_sso_failure_total{stage=\"get_login_url\"} %d\n", m.exmailFail.Load())
+	// 先按已知环节固定顺序输出（保证输出稳定、告警规则可预期），
+	// 再把运行期动态出现的环节（如新认证协议）按字典序追加输出。
+	for _, stage := range m.stages() {
+		fmt.Fprintf(w, "mailcas_sso_failure_total{stage=%s} %d\n", promLabel(stage), m.failureCount(stage))
+	}
 
 	fmt.Fprintf(w, "# HELP mailcas_sso_rejected_total 被限流拒绝的请求数\n")
 	fmt.Fprintf(w, "# TYPE mailcas_sso_rejected_total counter\n")
@@ -107,6 +132,40 @@ func (m *metrics) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# HELP mailcas_build_info 构建版本信息\n")
 	fmt.Fprintf(w, "# TYPE mailcas_build_info gauge\n")
 	fmt.Fprintf(w, "mailcas_build_info{version=%s,commit=%s} 1\n", promLabel(version), promLabel(commit))
+}
+
+// stages 返回需输出的环节名：已知环节按固定顺序在前，动态新增的按字典序在后。
+func (m *metrics) stages() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]string, 0, len(m.failures))
+	seen := make(map[string]bool, len(m.failures))
+	for _, s := range knownStages {
+		if _, ok := m.failures[s]; ok {
+			out = append(out, s)
+			seen[s] = true
+		}
+	}
+	extra := make([]string, 0, len(m.failures))
+	for s := range m.failures {
+		if !seen[s] {
+			extra = append(extra, s)
+		}
+	}
+	sort.Strings(extra)
+	return append(out, extra...)
+}
+
+// failureCount 读取指定环节的失败次数，未知环节返回 0。
+func (m *metrics) failureCount(stage string) int64 {
+	m.mu.Lock()
+	c, ok := m.failures[stage]
+	m.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	return c.Load()
 }
 
 // promLabel 按 Prometheus 文本格式规范转义 label 值：

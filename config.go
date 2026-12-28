@@ -184,12 +184,12 @@ func loadConfig() (*Config, error) {
 	switch cfg.MailTarget {
 	case "tencent":
 	default:
-		return nil, fmt.Errorf("不支持的 MAIL_TARGET=%q，目前仅支持 tencent（网易企业邮接入方案见 docs/05）", cfg.MailTarget)
+		return nil, fmt.Errorf("不支持的 MAIL_TARGET=%q，目前仅支持 tencent（网易企业邮接入方案见 ROADMAP.md）", cfg.MailTarget)
 	}
 	switch cfg.AuthProvider {
 	case "cas":
 	default:
-		return nil, fmt.Errorf("不支持的 AUTH_PROVIDER=%q，目前仅支持 cas（OIDC / SAML 扩展分析见 docs/06）", cfg.AuthProvider)
+		return nil, fmt.Errorf("不支持的 AUTH_PROVIDER=%q，目前仅支持 cas（OIDC / SAML 扩展分析见 ROADMAP.md）", cfg.AuthProvider)
 	}
 	return cfg, nil
 }

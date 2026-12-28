@@ -3,8 +3,7 @@
 本项目定位是**配置驱动的 CAS → 企业邮单点登录网关**，核心主张是「一校一份、零代码接入」。
 本文件说明已落地能力、当前架构的扩展点，以及规划中的方向，供贡献者判断「往哪使劲」。
 
-> 详细技术分析见 `docs/06-架构扩展备忘录-认证来源与目标.md`（三层扩展）、
-> `docs/05-网易企业邮箱接入方案备忘.md`（目标层扩展细节）。
+> 本文件是扩展方向的**唯一入库文档**。实现前建议先读 `docs/01-开发指南.md`「三层扩展点速查」。
 
 ---
 
@@ -67,16 +66,32 @@
 
 **状态**：接口已就绪（`LoginTarget`），方案已沉淀，待凭据联调。
 
-网易提供与腾讯 `get_login_url` 等价的免密登录能力：三步换签名 + 拼 URL。
-主要适配点是**邮箱需拆分为 `accountName` + `domain`**，以及 endpoint 动态下发不可硬编码。
+网易提供与腾讯 `get_login_url` 等价的免密登录能力，机制为「换签名 + 拼 URL」三步
+（依据《网易企业邮箱对外开放平台技术白皮书 V1.17》）：
+
+1. `POST /api/pub/token/ssoAuthToken`（入参 `appId` + `authCode` + `orgOpenId`）
+   → 换取 `ssoAuthToken`（可复用现有 `tokenCache`）
+2. `POST /api/sso/ssoSign`（请求头 `qiye-sso-auth-token`，入参 `accountName` + `domain`）
+   → 返回 `sign` + `endpoint`
+3. 拼免密登录 URL：`{endpoint}?sso_token={sign}&account_name={前缀}&domain={域名}`
+   （`sign` 一次性、短时有效，**不得缓存复用**）
+
+适配要点：
+
+- **邮箱需拆分**：腾讯传完整邮箱，网易要 `accountName`（前缀）+ `domain`，用
+  `strings.SplitN(mail, "@", 2)` 即可，对主流程透明。
+- **`endpoint` 动态下发**：以接口返回值为准，**不可硬编码**。
+- **命名**：建议 `neteaseExmailClient`（与现有 `exmailClient` 对称），用网易官方英文名
+  NetEase，**不要用拼音 `wangyi`**——现有 `wecom` / `exmail` 都是官方英文名。
+- **字段映射（已实测确认）**：企业微信通讯录的 `biz_mail` 字段存放**企业邮箱账号，
+  腾讯企业邮与外部网易企业邮箱都写在这里**；`email` 字段只是成员自填的个人邮箱，
+  与企业邮箱单点登录无关。因此网易场景仍用默认 `WXWORK_MAIL_FIELD=biz_mail`，无需切换。
 
 前置条件（需向网易侧确认）：
 
-- `appId` / `orgOpenId` / `authCode` 三件套
+- `appId` / `orgOpenId` / `authCode` 三件套（需开通对外开放平台/集成接口）
 - 出口 IP 是否需报备白名单
 - `endpoint` 是否随地域变化
-
-> 详见 `docs/05-网易企业邮箱接入方案备忘.md`。
 
 ### P2：来源层扩展 — LDAP / AD
 

@@ -91,7 +91,7 @@ mailcas-go/
 ├── Dockerfile            # 多阶段构建，静态二进制，版本注入
 ├── docker-compose.yml    # 单实例编排 + 安全加固 + 可选 tls profile（nginx/certbot）
 ├── .env.example          # 配置模板（每校复制一份 .env）
-├── deploy/               # HTTPS 运行时挂载目录（证书/ACME 验证/Nginx 配置模板）
+├── deploy/               # HTTPS 运行时挂载目录（证书/ACME 验证/Nginx 配置模板）+ prometheus/alerts.yml 告警规则
 ├── .github/workflows/ci.yml      # GitHub Actions CI：vet / test / build / docker build
 ├── .github/workflows/release.yml # GitHub Actions Release：多平台二进制 + 离线部署包
 ├── .workflow/ci.yml      # Gitee Go CI：gofmt / vet / test / build
@@ -108,9 +108,7 @@ mailcas-go/
     ├── 01-开发指南.md          # 代码结构、业务流程、本地运行与测试
     ├── 02-部署指南.md          # 环境准备、凭据获取、Docker/Nginx、离线部署、升级回滚
     ├── 03-接入验收清单.md      # 部署上线前的检查清单与验收用例
-    ├── 04-运维与故障排查.md    # 日常维护、监控指标、告警、错误码速查
-    ├── 05-网易企业邮箱接入方案备忘.md    # 目标层扩展：网易企业邮接入方案
-    └── 06-架构扩展备忘录-认证来源与目标.md # 认证层 / 来源层 / 目标层扩展分析
+    └── 04-运维与故障排查.md    # 日常维护、监控指标、告警（含告警规则与迁移对照表）、错误码速查
 ```
 
 ## 文档导航
@@ -120,9 +118,7 @@ mailcas-go/
 - [部署指南](docs/02-部署指南.md) — 环境准备、凭据获取、Docker/Nginx 与一键 HTTPS、离线部署、升级回滚
 - [接入验收清单](docs/03-接入验收清单.md) — 上线前检查清单与端到端验收用例
 - [运维与故障排查](docs/04-运维与故障排查.md) — 日常维护、监控指标、告警、错误码速查
-- [网易企业邮箱接入方案](docs/05-网易企业邮箱接入方案备忘.md) — 目标层扩展：接口机制、字段映射、待确认事项
-- [架构扩展备忘录](docs/06-架构扩展备忘录-认证来源与目标.md) — 认证层 / 来源层 / 目标层扩展方向与工作量分析
-- [演进路线](ROADMAP.md) — 已完成、进行中与规划中的方向
+- [演进路线](ROADMAP.md) — 三层扩展点、已完成能力、规划方向（网易企业邮 / LDAP / OIDC / SAML）与「明确不做」清单
 - [贡献指南](CONTRIBUTING.md) — 如何参与开发、提交规范与代码约定
 - [安全策略](SECURITY.md) — 安全漏洞报告渠道与已知安全基线
 

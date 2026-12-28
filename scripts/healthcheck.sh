@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# healthcheck.sh — 巡检容器状态、健康检查与运行版本
+# healthcheck.sh — 巡检容器状态、健康检查、就绪探测与运行版本
 # 用法：./scripts/healthcheck.sh
-# 可用环境变量：HEALTH_URL、HEALTH_TIMEOUT 覆盖默认值
+# 可用环境变量：HEALTH_URL、READY_URL、METRICS_URL、HEALTH_TIMEOUT 覆盖默认值
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8080/healthz}"
+READY_URL="${READY_URL:-http://127.0.0.1:8080/readyz}"
 METRICS_URL="${METRICS_URL:-http://127.0.0.1:8080/metrics}"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-10}"
 
@@ -43,14 +44,28 @@ if [ "$FAILED" -eq 0 ]; then
   echo "✓ /healthz -> ok"
 fi
 
-# 3. 运行版本
+# 3. /readyz 深度就绪探测（CAS / 企业微信 / 登录目标）
+# 只判断顶层 "ready" 字段，刻意不硬编码 checks[].name——
+# 检查项名称由各层实现的 Name() 动态决定（腾讯场景为 tencent），
+# 硬编码会在接入新认证协议/新登录目标后静默失效。
+# 不用 curl -f：503 时仍需拿到响应体用于定位具体失败依赖。
+echo "==> 就绪探测 $READY_URL ..."
+READY_BODY="$(curl -sS --max-time 8 "$READY_URL" 2>/dev/null || true)"
+if printf '%s' "$READY_BODY" | grep -q '"ready":true'; then
+  echo "✓ /readyz -> ready"
+else
+  echo "✗ /readyz 未就绪（上游依赖异常），响应：${READY_BODY:-<无响应>}" >&2
+  FAILED=1
+fi
+
+# 4. 运行版本
 echo "==> 运行版本（/metrics）："
 if ! curl -fsS --max-time 3 "$METRICS_URL" 2>/dev/null | grep mailcas_build_info; then
   echo "✗ 无法读取 /metrics 的 mailcas_build_info" >&2
   FAILED=1
 fi
 
-# 4. .env 权限提醒
+# 5. .env 权限提醒
 if [ -f .env ]; then
   PERM="$(stat -c '%a' .env 2>/dev/null || echo unknown)"
   if [ "$PERM" != "600" ]; then

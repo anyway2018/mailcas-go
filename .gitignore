@@ -18,3 +18,7 @@ deploy/certs/*
 deploy/certbot-webroot/*
 !deploy/certbot-webroot/.gitkeep
 deploy/nginx/conf.d/10-https.conf
+
+# 忽略本地规划备忘（方案分析与外部对接笔记，未定稿不入库；扩展方向以 ROADMAP.md 为准）
+docs/05-*.md
+docs/06-*.md
