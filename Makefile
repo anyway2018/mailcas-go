@@ -66,7 +66,11 @@ check-env:
 	    echo "不支持的 MAIL_RESOLVER=$$resolver（仅支持 wecom / cas）"; exit 1; \
 	  fi
 	@if grep -qE '^([A-Z_]+)=请填写' .env; then echo ".env 中仍有「请填写」占位符，请先填真实值"; exit 1; fi
-	@if grep -qE '^(WXWORK_CORPID|EXMAIL_CORPID)=ww_xxxx' .env; then echo ".env 中 corpid 仍为占位符 ww_xxxxxxxxxxxx，请填写真实 corpid"; exit 1; fi
+	@if grep -qE '^EXMAIL_CORPID=ww_xxxx' .env; then echo ".env 中 EXMAIL_CORPID 仍为占位符 ww_xxxxxxxxxxxx，请填写真实 corpid"; exit 1; fi
+	@resolver=$$(grep -E '^MAIL_RESOLVER=' .env | cut -d= -f2 | tr '[:upper:]' '[:lower:]'); \
+	  if [ "$${resolver:-wecom}" = "wecom" ] && grep -qE '^WXWORK_CORPID=ww_xxxx' .env; then \
+	    echo ".env 中 WXWORK_CORPID 仍为占位符 ww_xxxxxxxxxxxx，请填写真实 corpid（或改用 MAIL_RESOLVER=cas 免企业微信）"; exit 1; \
+	  fi
 	@echo "必填项检查通过"
 
 ## 清理编译产物
