@@ -50,9 +50,21 @@ ssl-renew:
 ## 检查 .env 必填项是否已填写（不含真实密钥校验）
 check-env:
 	@test -f .env || { echo "缺少 .env，请先 cp .env.example .env"; exit 1; }
-	@for k in PUBLIC_BASE_URL CAS_BASE_URL FALLBACK_URL WXWORK_CORPID WXWORK_CONTACT_SECRET EXMAIL_CORPID EXMAIL_LOGIN_SECRET; do \
+	@for k in PUBLIC_BASE_URL CAS_BASE_URL FALLBACK_URL EXMAIL_CORPID EXMAIL_LOGIN_SECRET; do \
 	  grep -qE "^$$k=.+" .env || { echo "缺少必填项 $$k"; exit 1; }; \
 	done
+	@resolver=$$(grep -E '^MAIL_RESOLVER=' .env | cut -d= -f2 | tr '[:upper:]' '[:lower:]'); \
+	  resolver=$${resolver:-wecom}; \
+	  if [ "$$resolver" = "wecom" ]; then \
+	    for k in WXWORK_CORPID WXWORK_CONTACT_SECRET; do \
+	      grep -qE "^$$k=.+" .env || { echo "wecom 模式缺少必填项 $$k"; exit 1; }; \
+	    done; \
+	  elif [ "$$resolver" = "cas" ]; then \
+	    grep -qE '^CAS_VALIDATE_PATH=.*p3/serviceValidate' .env || \
+	      echo "提示：cas 模式建议使用 CAS 3.0 属性端点 CAS_VALIDATE_PATH=.../p3/serviceValidate 以返回 email 属性"; \
+	  else \
+	    echo "不支持的 MAIL_RESOLVER=$$resolver（仅支持 wecom / cas）"; exit 1; \
+	  fi
 	@if grep -qE '^([A-Z_]+)=请填写' .env; then echo ".env 中仍有「请填写」占位符，请先填真实值"; exit 1; fi
 	@if grep -qE '^(WXWORK_CORPID|EXMAIL_CORPID)=ww_xxxx' .env; then echo ".env 中 corpid 仍为占位符 ww_xxxxxxxxxxxx，请填写真实 corpid"; exit 1; fi
 	@echo "必填项检查通过"

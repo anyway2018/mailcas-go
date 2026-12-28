@@ -41,9 +41,9 @@ type wecomResolver struct {
 	mailField string
 }
 
-// Resolve 实现 MailResolver 接口。
-func (r *wecomResolver) Resolve(ctx context.Context, identity string) (MailInfo, error) {
-	userID := strings.ReplaceAll(r.userIDTpl, "{uid}", identity)
+// Resolve 实现 MailResolver 接口，用 CAS 返回的工号拼接企业微信 userid。
+func (r *wecomResolver) Resolve(ctx context.Context, identity casIdentity) (MailInfo, error) {
+	userID := strings.ReplaceAll(r.userIDTpl, "{uid}", identity.UID)
 	mail, status, err := r.lookupMail(ctx, userID)
 	if err != nil {
 		return MailInfo{}, err

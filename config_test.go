@@ -245,6 +245,65 @@ func TestNormalizePath(t *testing.T) {
 	}
 }
 
+// TestLoadConfigCASResolver 验证 cas 模式不要求企业微信密钥，且默认属性列表正确。
+func TestLoadConfigCASResolver(t *testing.T) {
+	setValidConfig(t)
+	t.Setenv("MAIL_RESOLVER", "cas")
+	t.Setenv("WXWORK_CORPID", "")
+	t.Setenv("WXWORK_CONTACT_SECRET", "")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("cas 模式不应要求企业微信密钥，实际失败: %v", err)
+	}
+	if cfg.MailResolver != "cas" || len(cfg.CASMailAttributes) != 2 ||
+		cfg.CASMailAttributes[0] != "email" || cfg.CASMailAttributes[1] != "mail" {
+		t.Fatalf("cas 默认属性列表不符: %+v", cfg)
+	}
+	// summary 应包含 cas_mail_attribute，且不包含企业微信相关字段
+	text := summaryText(cfg)
+	if !strings.Contains(text, "cas_mail_attribute") || !strings.Contains(text, "email,mail") {
+		t.Errorf("summary 缺少 cas_mail_attribute: %s", text)
+	}
+	if strings.Contains(text, "wxwork_corpid") || strings.Contains(text, "userid_template") {
+		t.Errorf("cas 模式 summary 不应含企业微信字段: %s", text)
+	}
+
+	// 自定义属性名
+	t.Setenv("CAS_MAIL_ATTRIBUTE", "mail,user_email")
+	cfg, err = loadConfig()
+	if err != nil || len(cfg.CASMailAttributes) != 2 || cfg.CASMailAttributes[1] != "user_email" {
+		t.Fatalf("自定义 CAS_MAIL_ATTRIBUTE 失败: cfg=%+v err=%v", cfg, err)
+	}
+
+	// 空属性名列表应拒绝启动
+	t.Setenv("CAS_MAIL_ATTRIBUTE", " , , ")
+	if _, err := loadConfig(); err == nil {
+		t.Fatalf("CAS_MAIL_ATTRIBUTE 为空应拒绝启动")
+	}
+}
+
+func TestLoadConfigCASResolverStillRequiresExmail(t *testing.T) {
+	setValidConfig(t)
+	t.Setenv("MAIL_RESOLVER", "cas")
+	t.Setenv("WXWORK_CORPID", "")
+	t.Setenv("WXWORK_CONTACT_SECRET", "")
+	t.Setenv("EXMAIL_LOGIN_SECRET", "")
+	if _, err := loadConfig(); err == nil {
+		t.Fatalf("cas 模式仍须企业邮 login_secret，缺失应拒绝启动")
+	}
+}
+
+func summaryText(cfg *Config) string {
+	var sb strings.Builder
+	for i, p := range cfg.summary() {
+		if i > 0 {
+			sb.WriteString(" ")
+		}
+		sb.WriteString(fmt.Sprint(p))
+	}
+	return sb.String()
+}
+
 func TestMaskID(t *testing.T) {
 	if got := maskID("short"); got != "****" {
 		t.Fatalf("短 id 应整体脱敏，实际 %q", got)

@@ -15,7 +15,7 @@ import (
 // 用于驱动 handleLogin 的「映射失败」分支。
 type errResolver struct{ err error }
 
-func (e *errResolver) Resolve(_ context.Context, _ string) (MailInfo, error) {
+func (e *errResolver) Resolve(_ context.Context, _ casIdentity) (MailInfo, error) {
 	return MailInfo{}, e.err
 }
 
@@ -389,6 +389,86 @@ func TestLoginFlowExmailFailure(t *testing.T) {
 	}
 	if got := srv.metrics.success.Load(); got != 0 {
 		t.Errorf("不得计入 success，实际 %d", got)
+	}
+}
+
+// TestLoginFlowCASResolver 验证 MAIL_RESOLVER=cas 的端到端链路：
+// CAS 3.0 p3/serviceValidate 返回 email 属性 -> 直接换取企业邮 login_url，
+// 全程不调用企业微信 gettoken / user/get（老版本无企业微信场景）。
+func TestLoginFlowCASResolver(t *testing.T) {
+	var wecomCalled bool
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/p3/serviceValidate":
+			_, _ = w.Write([]byte(`<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas">` +
+				`<cas:authenticationSuccess><cas:user>24548</cas:user><cas:attributes>` +
+				`<cas:email>shi@example.edu.cn</cas:email>` +
+				`</cas:attributes></cas:authenticationSuccess></cas:serviceResponse>`))
+		case "/cgi-bin/gettoken":
+			// 企业邮 gettoken（企业微信通讯录的 gettoken 与本路径相同，但 cas 模式只会请求企业邮的 corpid）
+			if r.URL.Query().Get("corpid") == "ww_exmail" {
+				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
+				return
+			}
+			wecomCalled = true
+			_, _ = w.Write([]byte(`{"errcode":40013,"errmsg":"should not be called"}`))
+		case "/cgi-bin/user/get":
+			// 企业微信通讯录端点：cas 模式绝不应触碰
+			wecomCalled = true
+			_, _ = w.Write([]byte(`{"errcode":40013,"errmsg":"should not be called"}`))
+		case "/cgi-bin/service/get_login_url":
+			if r.URL.Query().Get("userid") == "shi@example.edu.cn" {
+				_, _ = w.Write([]byte(`{"errcode":0,"login_url":"https://exmail.example.edu.cn/sso?code=ONCE"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"errcode":60011,"errmsg":"no privilege"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	apiBase := mock.URL + "/cgi-bin"
+	cfg := &Config{
+		SchoolName:        "example",
+		PublicBaseURL:     "https://mailcas.example.edu.cn",
+		LoginPath:         "/login",
+		CASBaseURL:        mock.URL,
+		CASLoginPath:      "/p3/login",
+		CASValidatePath:   "/p3/serviceValidate",
+		MailResolver:      "cas",
+		CASMailAttributes: []string{"email", "mail"},
+		ExmailCorpID:      "ww_exmail",
+		ExmailSecret:      "s2",
+		FallbackURL:       "https://mail.example.edu.cn/",
+		HTTPTimeout:       5 * time.Second,
+		TokenCacheSkew:    200 * time.Second,
+	}
+	client := newHTTPClient(cfg.HTTPTimeout)
+	srv := &server{
+		cfg:      cfg,
+		client:   client,
+		resolver: &casAttrResolver{mailAttrs: cfg.CASMailAttributes},
+		exmail:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
+		metrics:  newMetrics(),
+		logger:   newLogger("error"),
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/login?ticket=ST-OK", nil)
+	rec := httptest.NewRecorder()
+	srv.handleLogin(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("期望 302，实际 %d", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "https://exmail.example.edu.cn/sso?code=ONCE" {
+		t.Fatalf("cas 模式成功跳转不符: %s", loc)
+	}
+	if wecomCalled {
+		t.Fatalf("cas 模式不应调用企业微信接口")
+	}
+	if got := srv.metrics.success.Load(); got != 1 {
+		t.Errorf("应计入 success=1，实际 %d", got)
 	}
 }
 

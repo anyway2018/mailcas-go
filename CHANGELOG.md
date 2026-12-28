@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.4.0 — 支持无企业微信的 CAS 属性直取邮箱 + 修正脚本可执行权限
+
+- **【新功能】`MAIL_RESOLVER=cas`：直接从 CAS 3.0 属性取「电子邮箱」**：面向没有部署企业微信的老版本腾讯企业邮，无需 `WXWORK_CORPID` / `WXWORK_CONTACT_SECRET` 及可信 IP 配置。`cas.go` 扩展解析 `<cas:attributes>` 任意属性（local name 匹配、兼容带/无 `cas:` 前缀），新增 `casIdentity`（UID + Attributes）；`validateCASIdentity` 供主流程使用，保留 `validateCASTicket` 薄封装兼容既有调用。新增 `casAttrResolver`（`cas_resolver.go`），按 `CAS_MAIL_ATTRIBUTE`（默认 `email,mail`，逗号分隔、大小写不敏感、按优先级）取邮箱并做 `@` 格式校验。
+- **【重构】`MailResolver` 接口统一接收 `casIdentity`**：`Resolve(ctx, casIdentity)` 同时携带 UID 与 CAS 属性，`wecomResolver` 使用 `identity.UID`，主流程 `handler.go` 无需按 resolver 分支；后续新增数据源仍只需实现接口并注册。
+- **【配置】条件必填与 `check-env` 分支**：`WXWORK_CORPID` / `WXWORK_CONTACT_SECRET` 仅在 `wecom` 模式必填，`cas` 模式不再要求；`summary()` 按 resolver 输出对应字段（cas 模式显示 `cas_mail_attribute`，不显示企业微信字段）；`Makefile check-env` 按 `MAIL_RESOLVER` 分支校验并提示 cas 模式使用 p3 属性端点。同步更新 `.env.example`、`docs/00`、`docs/02`、`docs/04`、`README.md`。
+- **【修复】`scripts/*.sh` 的 Git 可执行权限位**：Windows 下 `core.filemode=false` 导致 `chmod +x` 未被 Git 记录，克隆/拉取到 Linux 服务器后脚本为 644、`./deploy.sh` 报 `Permission denied`。用 `git update-index --chmod=+x` 将全部 7 个脚本由 `100644` 改为 `100755`。
+- **测试**：新增 `cas_attr_test.go`（CAS 属性解析、大小写查找、casAttrResolver、parseAttrList）、`TestLoadConfigCASResolver` 系列、`TestLoginFlowCASResolver` 端到端（验证全程不调用企业微信接口）；同步更新接口签名相关测试。`go test -race` / `go vet` 全绿，覆盖率 81.9% → 83.6%。
+
 ## v3.3.0 — 一键部署 Nginx + Certbot 自动 HTTPS
 
 - **【新功能】内置可选 `tls` profile**：`docker-compose.yml` 新增 `nginx`（`nginx:1.27-alpine`）与 `certbot`（`certbot/certbot`）两个服务，仅在 `COMPOSE_PROFILES=tls` 时启动，默认不影响现有 8080 直连部署。mailcas 端口映射改为 `${MAILCAS_BIND_IP:-0.0.0.0}:8080:8080`，启用 HTTPS 时可收紧为回环、只由 nginx 经内网 `mailcas:8080` 反代。

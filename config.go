@@ -23,10 +23,12 @@ type Config struct {
 	CASLoginPath    string // CAS 登录路径，如 "/login" 或 "/cas/login"
 	CASValidatePath string // CAS 票据校验路径，如 "/serviceValidate" 或 "/cas/serviceValidate"
 
-	MailResolver string // 工号->邮箱映射来源，当前支持 "wecom"（企业微信通讯录）
+	MailResolver string // 身份->邮箱映射来源，支持 "wecom"（企业微信通讯录）与 "cas"（CAS 属性直取）
 
-	WecomCorpID         string // 企业微信 corpid
-	WecomSecret         string // 企业微信 secret（建议用「自建应用」secret，见下方说明）
+	CASMailAttributes []string // cas 模式下候选邮箱属性名，按优先级尝试（大小写不敏感）
+
+	WecomCorpID         string // 企业微信 corpid（仅 wecom 模式需要）
+	WecomSecret         string // 企业微信 secret（仅 wecom 模式需要，建议用「自建应用」secret）
 	WecomUserIDTemplate string // 工号到企业微信 userid 的模板，'{uid}' 代表 CAS 工号
 	WecomMailField      string // 从通讯录成员取哪个邮箱字段：biz_mail / email
 
@@ -63,6 +65,7 @@ func loadConfig() (*Config, error) {
 		CASLoginPath:        normalizePath(getEnv("CAS_LOGIN_PATH", "/login")),
 		CASValidatePath:     normalizePath(getEnv("CAS_VALIDATE_PATH", "/serviceValidate")),
 		MailResolver:        strings.ToLower(getEnv("MAIL_RESOLVER", "wecom")),
+		CASMailAttributes:   parseAttrList(getEnv("CAS_MAIL_ATTRIBUTE", "email,mail")),
 		WecomCorpID:         getEnv("WXWORK_CORPID", ""),
 		WecomSecret:         getEnv("WXWORK_CONTACT_SECRET", ""),
 		WecomUserIDTemplate: getEnv("WXWORK_USERID_TEMPLATE", "{uid}"),
@@ -86,15 +89,18 @@ func loadConfig() (*Config, error) {
 	}
 	cfg.HTTPTimeout = time.Duration(timeoutSec) * time.Second
 
-	// 必填项校验：缺失则启动失败（fail fast），避免带着空密钥或误连默认学校上线
+	// 必填项校验：缺失则启动失败（fail fast），避免带着空密钥或误连默认学校上线。
+	// 企业微信密钥仅在 MAIL_RESOLVER=wecom 时必填；cas 模式由 CAS 属性直接提供邮箱，无需企业微信。
 	required := map[string]string{
-		"PUBLIC_BASE_URL":       cfg.PublicBaseURL,
-		"CAS_BASE_URL":          cfg.CASBaseURL,
-		"FALLBACK_URL":          cfg.FallbackURL,
-		"WXWORK_CORPID":         cfg.WecomCorpID,
-		"WXWORK_CONTACT_SECRET": cfg.WecomSecret,
-		"EXMAIL_CORPID":         cfg.ExmailCorpID,
-		"EXMAIL_LOGIN_SECRET":   cfg.ExmailSecret,
+		"PUBLIC_BASE_URL":     cfg.PublicBaseURL,
+		"CAS_BASE_URL":        cfg.CASBaseURL,
+		"FALLBACK_URL":        cfg.FallbackURL,
+		"EXMAIL_CORPID":       cfg.ExmailCorpID,
+		"EXMAIL_LOGIN_SECRET": cfg.ExmailSecret,
+	}
+	if cfg.MailResolver == "wecom" {
+		required["WXWORK_CORPID"] = cfg.WecomCorpID
+		required["WXWORK_CONTACT_SECRET"] = cfg.WecomSecret
 	}
 	for name, val := range required {
 		if val == "" {
@@ -133,19 +139,44 @@ func loadConfig() (*Config, error) {
 	}
 
 	// 映射来源与字段白名单校验
-	if cfg.MailResolver != "wecom" {
-		return nil, fmt.Errorf("不支持的 MAIL_RESOLVER=%q，当前仅支持 wecom", cfg.MailResolver)
-	}
-	if cfg.WecomMailField != "biz_mail" && cfg.WecomMailField != "email" {
-		return nil, fmt.Errorf("不支持的 WXWORK_MAIL_FIELD=%q，仅支持 biz_mail / email", cfg.WecomMailField)
-	}
-	if !strings.Contains(cfg.WecomUserIDTemplate, "{uid}") {
-		return nil, fmt.Errorf("WXWORK_USERID_TEMPLATE 必须包含占位符 {uid}")
+	switch cfg.MailResolver {
+	case "wecom":
+		if cfg.WecomMailField != "biz_mail" && cfg.WecomMailField != "email" {
+			return nil, fmt.Errorf("不支持的 WXWORK_MAIL_FIELD=%q，仅支持 biz_mail / email", cfg.WecomMailField)
+		}
+		if !strings.Contains(cfg.WecomUserIDTemplate, "{uid}") {
+			return nil, fmt.Errorf("WXWORK_USERID_TEMPLATE 必须包含占位符 {uid}")
+		}
+	case "cas":
+		if len(cfg.CASMailAttributes) == 0 {
+			return nil, fmt.Errorf("CAS_MAIL_ATTRIBUTE 不能为空，请指定 CAS 中承载邮箱的属性名（如 email）")
+		}
+	default:
+		return nil, fmt.Errorf("不支持的 MAIL_RESOLVER=%q，仅支持 wecom / cas", cfg.MailResolver)
 	}
 	if !isValidLogLevel(cfg.LogLevel) {
 		return nil, fmt.Errorf("不支持的 LOG_LEVEL=%q", cfg.LogLevel)
 	}
 	return cfg, nil
+}
+
+// parseAttrList 解析逗号分隔的 CAS 属性名候选列表，去空白、去空项、去重（保留顺序）。
+func parseAttrList(s string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(s, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, name)
+	}
+	return out
 }
 
 // validateHTTPURL 校验 URL 必须是 http/https 绝对地址，且主机名非空。
@@ -192,21 +223,28 @@ func normalizePath(p string) string {
 // summary 返回脱敏后的关键配置摘要，供启动日志核对"是否填对了学校"。
 // 绝不输出任何 secret，corpid 仅显示前后各 4 位。
 func (c *Config) summary() []any {
-	return []any{
+	fields := []any{
 		"school", c.SchoolName,
 		"service_url", c.serviceURL(),
 		"cas_login", c.CASBaseURL + c.CASLoginPath,
 		"cas_validate", c.CASBaseURL + c.CASValidatePath,
 		"resolver", c.MailResolver,
-		"userid_template", c.WecomUserIDTemplate,
-		"mail_field", c.WecomMailField,
 		"fallback_url", c.FallbackURL,
-		"wxwork_corpid", maskID(c.WecomCorpID),
 		"exmail_corpid", maskID(c.ExmailCorpID),
 		"http_timeout", c.HTTPTimeout.String(),
 		"token_cache_skew", c.TokenCacheSkew.String(),
 		"log_level", c.LogLevel,
 	}
+	if c.MailResolver == "cas" {
+		fields = append(fields, "cas_mail_attribute", strings.Join(c.CASMailAttributes, ","))
+	} else {
+		fields = append(fields,
+			"userid_template", c.WecomUserIDTemplate,
+			"mail_field", c.WecomMailField,
+			"wxwork_corpid", maskID(c.WecomCorpID),
+		)
+	}
+	return fields
 }
 
 // maskID 对 corpid 做脱敏，仅保留前后各 4 位，避免完整标识出现在日志中。

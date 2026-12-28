@@ -12,15 +12,14 @@ type MailInfo struct {
 	Status int    // 上游返回的账号状态，供日志审计，0 表示未知
 }
 
-// MailResolver 把 CAS 校验得到的身份标识（通常是工号）解析为邮箱登录账号。
-// 不同学校的数据源可能不同（企业微信通讯录 / 自建接口 / 数据库 / CAS 属性等），
+// MailResolver 把 CAS 校验得到的身份信息解析为邮箱登录账号。
+// 不同学校的数据源可能不同（企业微信通讯录 / CAS 属性 / 自建接口 / 数据库等），
 // 只需实现本接口并在 newMailResolver 中注册，主流程 handler 无需改动。
 type MailResolver interface {
-	Resolve(ctx context.Context, identity string) (MailInfo, error)
+	Resolve(ctx context.Context, identity casIdentity) (MailInfo, error)
 }
 
 // newMailResolver 按配置选择映射实现。
-// 未来新增数据源时，在此增加 case 即可。
 func newMailResolver(cfg *Config, client *http.Client) (MailResolver, error) {
 	switch cfg.MailResolver {
 	case "wecom":
@@ -31,6 +30,10 @@ func newMailResolver(cfg *Config, client *http.Client) (MailResolver, error) {
 			apiBase:   defaultWecomAPIBase,
 			userIDTpl: cfg.WecomUserIDTemplate,
 			mailField: cfg.WecomMailField,
+		}, nil
+	case "cas":
+		return &casAttrResolver{
+			mailAttrs: cfg.CASMailAttributes,
 		}, nil
 	default:
 		return nil, fmt.Errorf("未注册的映射来源: %s", cfg.MailResolver)

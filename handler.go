@@ -55,8 +55,8 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 第二步：用 ST 向 CAS 校验，取得身份标识（工号）
-	uid, err := validateCASTicket(ctx, s.client, s.cfg, ticket)
+	// 第二步：用 ST 向 CAS 校验，取得身份标识（工号）与 CAS 3.0 属性
+	identity, err := validateCASIdentity(ctx, s.client, s.cfg, ticket)
 	if err != nil {
 		s.metrics.incFailure("cas")
 		s.logger.Warn("cas validate failed",
@@ -64,9 +64,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		noStoreRedirect(w, r, s.cfg.FallbackURL)
 		return
 	}
+	uid := identity.UID
 
-	// 第三步：按配置的映射来源，把工号解析为邮箱登录账号
-	info, err := s.resolver.Resolve(ctx, uid)
+	// 第三步：按配置的映射来源，把 CAS 身份解析为邮箱登录账号
+	info, err := s.resolver.Resolve(ctx, identity)
 	if err != nil {
 		s.metrics.incFailure("resolve")
 		s.logger.Warn("mail resolve failed",

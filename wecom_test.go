@@ -54,27 +54,27 @@ func TestWecomResolverTemplateAndField(t *testing.T) {
 
 	// 情形 A：工号直接等于 userid，取 biz_mail
 	r1 := newResolver("{uid}", "biz_mail")
-	info, err := r1.Resolve(context.Background(), "24548")
+	info, err := r1.Resolve(context.Background(), casIdentity{UID: "24548"})
 	if err != nil || info.Mail != "shi@example.edu.cn" || info.Status != 1 {
 		t.Fatalf("情形 A 失败: info=%+v err=%v", info, err)
 	}
 
 	// 模板带前缀：stu{uid}
 	r2 := newResolver("stu{uid}", "biz_mail")
-	info, err = r2.Resolve(context.Background(), "90012")
+	info, err = r2.Resolve(context.Background(), casIdentity{UID: "90012"})
 	if err != nil || info.Mail != "stu90012@stu.example.edu.cn" {
 		t.Fatalf("模板带前缀失败: info=%+v err=%v", info, err)
 	}
 
 	// 取 email 字段
 	r3 := newResolver("{uid}", "email")
-	info, err = r3.Resolve(context.Background(), "24548")
+	info, err = r3.Resolve(context.Background(), casIdentity{UID: "24548"})
 	if err != nil || info.Mail != "shi@personal.com" {
 		t.Fatalf("email 字段失败: info=%+v err=%v", info, err)
 	}
 
 	// 不存在的 userid
-	if _, err := r1.Resolve(context.Background(), "99999"); err == nil {
+	if _, err := r1.Resolve(context.Background(), casIdentity{UID: "99999"}); err == nil {
 		t.Fatalf("不存在的 userid 应报错")
 	}
 }
@@ -97,7 +97,7 @@ func TestWecomResolverTokenRefresh(t *testing.T) {
 	})
 
 	r := &wecomResolver{client: newHTTPClient(5 * time.Second), cfg: testWecomConfig(), cache: &tokenCache{}, apiBase: apiBase, userIDTpl: "{uid}", mailField: "biz_mail"}
-	info, err := r.Resolve(context.Background(), "24548")
+	info, err := r.Resolve(context.Background(), casIdentity{UID: "24548"})
 	if err != nil || info.Mail != "shi@example.edu.cn" {
 		t.Fatalf("token 刷新重试失败: info=%+v err=%v", info, err)
 	}
