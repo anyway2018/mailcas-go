@@ -23,6 +23,8 @@
 
 ## 快速开始（一校一份，三步上线）
 
+> **有对外公网域名时，建议首次部署即一步到位 HTTPS**（`.env` 直接填 `PUBLIC_BASE_URL=https://<域名>`，先 `TLS_STAGING=true` 验证、再切正式证书），不要先用裸 IP / HTTP 上线再迁移，避免 `.env`、`CAS service`、门户入口三处地址二次改动引发 `INVALID_SERVICE`。直接走 [docs/02-部署指南.md](docs/02-部署指南.md) 第 3.1 节；无公网域名 / 内网测试才用下面的纯 8080 方式。
+
 ```bash
 # 1. 复制并填写配置（把本校必填项填真实值，见 docs/00-配置参考.md）
 cp .env.example .env

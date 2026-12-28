@@ -7,6 +7,7 @@
 - **【配置】条件必填与 `check-env` 分支**：`WXWORK_CORPID` / `WXWORK_CONTACT_SECRET` 仅在 `wecom` 模式必填，`cas` 模式不再要求；`summary()` 按 resolver 输出对应字段（cas 模式显示 `cas_mail_attribute`，不显示企业微信字段）；`Makefile check-env` 按 `MAIL_RESOLVER` 分支校验并提示 cas 模式使用 p3 属性端点。同步更新 `.env.example`、`docs/00`、`docs/02`、`docs/04`、`README.md`。
 - **【修复】`scripts/*.sh` 的 Git 可执行权限位**：Windows 下 `core.filemode=false` 导致 `chmod +x` 未被 Git 记录，克隆/拉取到 Linux 服务器后脚本为 644、`./deploy.sh` 报 `Permission denied`。用 `git update-index --chmod=+x` 将全部 7 个脚本由 `100644` 改为 `100755`。
 - **测试**：新增 `cas_attr_test.go`（CAS 属性解析、大小写查找、casAttrResolver、parseAttrList）、`TestLoadConfigCASResolver` 系列、`TestLoginFlowCASResolver` 端到端（验证全程不调用企业微信接口）；同步更新接口签名相关测试。`go test -race` / `go vet` 全绿，覆盖率 81.9% → 83.6%。
+- **文档**：明确「有公网域名时首次部署即一步到位 HTTPS」的推荐路径——`.env` 直接填最终 `https://<域名>`、先 `TLS_STAGING=true` 验证再切正式证书，避免先裸 IP / HTTP 上线再迁移引发 `INVALID_SERVICE`；同步更新 `README.md`、`docs/00`、`docs/02`（2 节路径选择、3.1 节、自检清单）、`docs/03`。
 
 ## v3.3.0 — 一键部署 Nginx + Certbot 自动 HTTPS
 
