@@ -1,5 +1,19 @@
 # 变更记录
 
+## v3.6.0 — 三层接口化 + 启动预热 + 离线发布
+
+- **【架构】补齐三层可插拔点**：新增 `identity.go`（`Identity` 认证结果，与协议无关）、`auth.go`（`Authenticator` 接口 + `casAuthenticator`）、`target.go`（`LoginTarget` 接口 + `targetProber` 可选接口）。`handler.go` 的 `server` 三层依赖均改为接口注入，主流程不再硬编码 CAS 与腾讯企业邮。新增配置项 `AUTH_PROVIDER`（默认 `cas`）与 `MAIL_TARGET`（默认 `tencent`），均带白名单校验。
+- **【架构】`casIdentity` 中立化为 `Identity`**：原类型定义在 `cas.go` 且命名为 `casIdentity`，使来源层 `MailResolver` 接口签名直接依赖 CAS 协议类型。现移至 `identity.go` 并改为中立的 `Identity`，`lookupCASAttr` 同步改为 `lookupAttr`。零行为变化，但认证层可替换后来源层实现与测试无需改动。
+- **【稳定性】启动预热 token 缓存**：新增 `warmup.go`，服务开始接收流量后主动预热一次企业微信与登录目标 token，消除重启后首个请求的冷启动惊群（整校集中登录叠加刚重启时，首批用户会集体卡在 token 刷新锁上）。预热失败**仅告警不阻塞启动**，5 秒超时保护；目标未实现 `targetProber` 时自动跳过。
+- **【交付】多平台预编译产物与离线部署包**：新增 `.github/workflows/release.yml`，打 tag 时构建 linux / darwin / windows（amd64 / arm64）静态二进制，打包离线部署包（含配置模板、编排文件、脚本、全部文档）并附 SHA256 校验和，发布到 GitHub Releases。解决学校内网无法拉取 Docker Hub / Go 模块代理导致 `docker compose up --build` 卡住的问题，arm64 同时覆盖鲲鹏/飞腾等国产化服务器。新增 `make dist` 目标可在本地生成同内容离线包。
+- **【测试】接口契约测试**：新增 `contract_test.go`，把 `MailResolver` / `LoginTarget` 的行为约定（合法输入、未知输入、空输入、ctx 取消、幂等性、凭据不泄露）固化为可复用的 `runMailResolverContract` / `runLoginTargetContract`，第三方实现新扩展点时调用即可自证合规。现有 `wecomResolver` / `casAttrResolver` / `exmailClient` 均已通过。
+- **【文档】新增 `ROADMAP.md`**：说明三层架构、已完成能力、规划方向（网易企业邮 / LDAP / OIDC / SAML）与「明确不做」清单，避免社区重复投入。
+- **【文档】修正文档漂移**：`docs/01` 技术栈 Go 版本 1.21 → 1.23，文件职责表补齐 `cas_resolver.go` / `readyz.go` / `ratelimit.go` 及新增文件，`metrics.go` 描述由「平均耗时」改为 histogram；`docs/00` 扩展指引由「仅映射来源」扩为三层扩展点，接口签名更新为 `Identity`；`docs/02` 第 5 节由「离线构建」扩为完整离线部署方案（三种方案 + 国内镜像加速 + Gitee 产物校验）；`docs/05` / `docs/06` 纳入版本管理。
+- **【行为变化】`/readyz` 检查项命名**：`exmail` 检查项改为由 `LoginTarget.Name()` 决定（腾讯场景仍为 `tencent`），认证项同理由 `Authenticator.Name()` 决定。若已有告警规则按 `exmail` 匹配，需同步调整。
+- **【行为变化】认证失败日志与指标标签去 CAS 化**：`handler.go` 认证失败分支的日志 `msg` 由 `cas validate failed` 改为 `authenticate failed`（新增 `auth` 字段标明协议），`mailcas_sso_failure_total` 的认证环节 `stage` 由硬编码 `cas` 改为 `Authenticator.Name()`。当前 `AUTH_PROVIDER=cas` 时 `stage` 值仍为 `cas`、指标不变；但**按日志关键词 `cas validate failed` 配置的告警规则需同步改为 `authenticate failed`**。
+- **【健壮性】退出信号注册提前到启动预热之前**：原实现先预热（最长 5 秒）再 `signal.Notify`，预热期间收到 SIGTERM/SIGINT 会走默认行为直接终止进程、无法优雅关闭（限流器后台协程与连接不会被清理）。现改为先注册信号再预热。
+- **【可维护性】`checkCASReady` 标注已知局限**：该方法直接用 CAS 配置构造探测 URL，仅适用于 CAS 实现；接入 OIDC / SAML 时应把「认证中心可达性探测」下沉为 `Authenticator` 的可选接口（类似 `targetProber`），已写入代码注释与 `ROADMAP.md`。
+
 ## v3.5.0 — 请求限流 + 耗时 histogram + 深度就绪探测 + 版本统一
 
 - **【安全】`/login` 按 IP 令牌桶限流**：新增 `ratelimit.go`，纯标准库实现按客户端 IP 分片的令牌桶限流器，保护登录入口免遭恶意刷票反复触发 CAS 校验与上游 `gettoken` / `get_login_url` 调用。支持短时突发（`burst`）与长期平均速率（`rate`），分片上限（`maxIPs`）防内存膨胀，后台协程周期清理过期桶；`nil` 限流器表示完全关闭。新增 `RATE_LIMIT_RPS` / `RATE_LIMIT_BURST` / `RATE_LIMIT_MAX_IPS` 三个配置项（默认 20 rps / 突发 100 / 1 万 IP），`RPS` 与 `BURST` 须同时为 0（关闭）或同时为正。超限返回 `429 Too Many Requests` 并计入 `mailcas_sso_rejected_total`，同时记录 `Retry-After` 与脱敏日志。`clientIP` 优先取 `X-Forwarded-For` 首个地址、次取 `X-Real-Ip`、最后回退 `RemoteAddr`。

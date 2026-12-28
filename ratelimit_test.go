@@ -146,11 +146,12 @@ func TestReadyzAllHealthy(t *testing.T) {
 	srv := &server{
 		cfg:    cfg,
 		client: client,
+		auth:   &casAuthenticator{client: client, cfg: cfg},
 		resolver: &wecomResolver{
 			client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase,
 			userIDTpl: "{uid}", mailField: "biz_mail",
 		},
-		exmail: &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
+		target: &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
 		logger: newLogger("error"),
 	}
 
@@ -185,8 +186,9 @@ func TestReadyzUnhealthy(t *testing.T) {
 	srv := &server{
 		cfg:      cfg,
 		client:   client,
+		auth:     &casAuthenticator{client: client, cfg: cfg},
 		resolver: &casAttrResolver{mailAttrs: []string{"email"}},
-		exmail:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: "http://127.0.0.1:1/cgi-bin"},
+		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: "http://127.0.0.1:1/cgi-bin"},
 		logger:   newLogger("error"),
 	}
 

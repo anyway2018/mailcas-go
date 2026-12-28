@@ -76,9 +76,21 @@ func (e *exmailClient) accessToken(ctx context.Context, stale string) (string, e
 	return resp.AccessToken, nil
 }
 
-// getLoginURL 用企业邮箱账号(biz_mail)换取一次性免密登录链接。
+// Name 实现 LoginTarget 接口，返回目标标识。
+func (e *exmailClient) Name() string { return "tencent" }
+
+// probeToken 实现 targetProber 接口，供 /readyz 就绪探测与启动预热使用。
+// 命中缓存时不会产生额外上游调用。
+func (e *exmailClient) probeToken(ctx context.Context) error {
+	_, err := e.accessToken(ctx, "")
+	return err
+}
+
+// GetLoginURL 用企业邮箱账号(biz_mail)换取一次性免密登录链接。
 // login_url 一次性有效且有效期短（约 300 秒），不可缓存、不可复用。
-func (e *exmailClient) getLoginURL(ctx context.Context, bizMail string) (string, error) {
+//
+// 实现 LoginTarget 接口（见 target.go）。
+func (e *exmailClient) GetLoginURL(ctx context.Context, bizMail string) (string, error) {
 	var stale string // 上一轮被上游拒绝的 token
 	var lastErr error
 	retried := false

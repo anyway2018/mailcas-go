@@ -15,7 +15,7 @@ import (
 // 用于驱动 handleLogin 的「映射失败」分支。
 type errResolver struct{ err error }
 
-func (e *errResolver) Resolve(_ context.Context, _ casIdentity) (MailInfo, error) {
+func (e *errResolver) Resolve(_ context.Context, _ Identity) (MailInfo, error) {
 	return MailInfo{}, e.err
 }
 
@@ -87,6 +87,7 @@ func TestLoginFlowEndToEnd(t *testing.T) {
 	srv := &server{
 		cfg:    cfg,
 		client: client,
+		auth:   &casAuthenticator{client: client, cfg: cfg},
 		resolver: &wecomResolver{
 			client:    client,
 			cfg:       cfg,
@@ -95,7 +96,7 @@ func TestLoginFlowEndToEnd(t *testing.T) {
 			userIDTpl: cfg.WecomUserIDTemplate,
 			mailField: cfg.WecomMailField,
 		},
-		exmail: &exmailClient{
+		target: &exmailClient{
 			client:  client,
 			cfg:     cfg,
 			cache:   &tokenCache{},
@@ -222,6 +223,7 @@ func TestLoginFlowAccountDisabled(t *testing.T) {
 			srv := &server{
 				cfg:    cfg,
 				client: client,
+				auth:   &casAuthenticator{client: client, cfg: cfg},
 				resolver: &wecomResolver{
 					client:    client,
 					cfg:       cfg,
@@ -230,7 +232,7 @@ func TestLoginFlowAccountDisabled(t *testing.T) {
 					userIDTpl: cfg.WecomUserIDTemplate,
 					mailField: cfg.WecomMailField,
 				},
-				exmail: &exmailClient{
+				target: &exmailClient{
 					client:  client,
 					cfg:     cfg,
 					cache:   &tokenCache{},
@@ -289,8 +291,9 @@ func TestLoginFlowResolveFailure(t *testing.T) {
 	srv := &server{
 		cfg:      cfg,
 		client:   client,
+		auth:     &casAuthenticator{client: client, cfg: cfg},
 		resolver: &errResolver{err: errors.New("通讯录不可用")},
-		exmail:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: mock.URL},
+		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: mock.URL},
 		metrics:  newMetrics(),
 		logger:   newLogger("error"),
 	}
@@ -362,11 +365,12 @@ func TestLoginFlowExmailFailure(t *testing.T) {
 	srv := &server{
 		cfg:    cfg,
 		client: client,
+		auth:   &casAuthenticator{client: client, cfg: cfg},
 		resolver: &wecomResolver{
 			client: client, cfg: cfg, cache: &tokenCache{},
 			apiBase: apiBase, userIDTpl: cfg.WecomUserIDTemplate, mailField: cfg.WecomMailField,
 		},
-		exmail:  &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
+		target:  &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
 		metrics: newMetrics(),
 		logger:  newLogger("error"),
 	}
@@ -448,8 +452,9 @@ func TestLoginFlowCASResolver(t *testing.T) {
 	srv := &server{
 		cfg:      cfg,
 		client:   client,
+		auth:     &casAuthenticator{client: client, cfg: cfg},
 		resolver: &casAttrResolver{mailAttrs: cfg.CASMailAttributes},
-		exmail:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
+		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
 		metrics:  newMetrics(),
 		logger:   newLogger("error"),
 	}

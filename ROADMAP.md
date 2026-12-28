@@ -1,0 +1,132 @@
+# 演进路线
+
+本项目定位是**配置驱动的 CAS → 企业邮单点登录网关**，核心主张是「一校一份、零代码接入」。
+本文件说明已落地能力、当前架构的扩展点，以及规划中的方向，供贡献者判断「往哪使劲」。
+
+> 详细技术分析见 `docs/06-架构扩展备忘录-认证来源与目标.md`（三层扩展）、
+> `docs/05-网易企业邮箱接入方案备忘.md`（目标层扩展细节）。
+
+---
+
+## 一、架构现状：三层可插拔
+
+```
+① 认证层 Authentication   ② 来源层 Source       ③ 目标层 Target
+┌─────────────────┐      ┌────────────────┐    ┌────────────────┐
+│ Authenticator    │ ─uid─▶│ MailResolver    │ ─mail▶│ LoginTarget     │
+│ cas（已实现）     │      │ wecom / cas     │    │ tencent         │
+└─────────────────┘      └────────────────┘    └────────────────┘
+```
+
+三层各有接口、工厂与配置项，新增实现**不需要改动 `handler.go` 主流程**：
+
+| 层 | 接口 | 配置项 | 契约测试 |
+| --- | --- | --- | --- |
+| 认证层 | `Authenticator` | `AUTH_PROVIDER` | — |
+| 来源层 | `MailResolver` | `MAIL_RESOLVER` | `runMailResolverContract` |
+| 目标层 | `LoginTarget` | `MAIL_TARGET` | `runLoginTargetContract` |
+
+新增实现的步骤：实现接口 → 注册工厂 → 放宽 `config.go` 白名单 → 跑契约测试。
+详见 `docs/01-开发指南.md`「三层扩展点速查」。
+
+---
+
+## 二、已完成
+
+### 稳定性与防护
+
+- [x] `/login` 按 IP 令牌桶限流（默认 20 rps / burst 100），防恶意刷票
+- [x] 启动时预热 token 缓存，消除重启后首个请求的冷启动惊群
+- [x] token 缓存 singleflight 收敛（并发只打 1 次上游 gettoken）
+- [x] 完整脱敏链路：密钥、票据、一次性登录链接均不入日志
+- [x] 容器加固：只读根文件系统、非 root、`cap_drop: ALL`、`no-new-privileges`
+
+### 可观测性
+
+- [x] `/healthz` 存活探活 + `/readyz` 深度就绪探测（认证 / 来源 / 目标三类上游）
+- [x] `/metrics` Prometheus 指标，含耗时 histogram（可看 P50/P90/P99）
+- [x] 构建版本注入（`mailcas_build_info`）、JSON 结构化日志、优雅退出
+
+### 架构
+
+- [x] `Identity` 中立化：来源层不再依赖 CAS 协议类型
+- [x] 抽象 `Authenticator` / `LoginTarget` 接口，补齐三层扩展点
+- [x] 接口契约测试，第三方实现可自证合规
+
+### 交付
+
+- [x] 打 tag 自动发布多平台预编译二进制与离线部署包（linux/darwin/windows，amd64/arm64）
+- [x] `make dist` 本地生成离线包
+- [x] 一键 HTTPS（Nginx + Certbot 自动续期）
+
+---
+
+## 三、规划中（按优先级）
+
+### P1：目标层扩展 — 网易企业邮箱
+
+**状态**：接口已就绪（`LoginTarget`），方案已沉淀，待凭据联调。
+
+网易提供与腾讯 `get_login_url` 等价的免密登录能力：三步换签名 + 拼 URL。
+主要适配点是**邮箱需拆分为 `accountName` + `domain`**，以及 endpoint 动态下发不可硬编码。
+
+前置条件（需向网易侧确认）：
+
+- `appId` / `orgOpenId` / `authCode` 三件套
+- 出口 IP 是否需报备白名单
+- `endpoint` 是否随地域变化
+
+> 详见 `docs/05-网易企业邮箱接入方案备忘.md`。
+
+### P2：来源层扩展 — LDAP / AD
+
+**状态**：接口已就绪，实现成本低。
+
+高校与企业常用 OpenLDAP / 微软 AD 作目录服务。加一个 `ldapResolver` 即可接入。
+
+需要留意四点：
+
+1. LDAP 是长连接，需自建连接池（现有 `http.Client` 自带连接池，LDAP 需自己管）
+2. **首次引入第三方依赖** `go-ldap/ldap`，会打破「纯标准库」特征——需明确接受这一取舍
+3. 搜索过滤器必须用 `ldap.EscapeFilter` 转义，防 LDAP 注入
+4. `LDAP_BIND_PASSWORD` 须纳入现有日志脱敏链路
+
+### P3：认证层扩展 — OIDC / SAML
+
+**状态**：接口已就绪，工作量与风险差异大。
+
+- **OIDC**：工作量中等、风险低、生态成熟，**优先考虑**。若前置已有认证网关，
+  用 Header 透传（`headerAuthenticator`）即可收工，无需实现完整协议。
+- **SAML**：工作量大、风险中高。XML 签名校验（XMLDSig）、绑定方式适配、
+  元数据与证书管理都是易错点，除非对接方明确要求，否则不优先。
+- **配套改造**：`readyz.go` 的 `checkCASReady` 目前直接用 CAS 配置构造探测 URL，
+  仅适用于 CAS 实现。接入新协议时需把「认证中心可达性探测」下沉为
+  `Authenticator` 的可选接口（类似目标层的 `targetProber`），避免在就绪探测里硬编码协议细节。
+
+### P4：运维与规模化
+
+- [ ] 审计日志：当前成功登录仅记 INFO 日志，若有合规要求可增加独立审计输出
+- [ ] OpenTelemetry 追踪：跨上游调用的 trace，便于定位「慢在哪一环」
+- [ ] 配置校验 CLI：`mailcas-go --check-config` 在不起服务的情况下校验配置并试连上游
+- [ ] K8s manifest / Helm chart：服务多校时降低批量部署成本
+
+---
+
+## 四、明确不做
+
+为保持「小而精、零依赖、一校一份」的定位，以下方向**不建议**引入主干：
+
+- **多租户单实例服务多校**：当前「一校一实例」是正确的隔离选择，改多租户会显著增加复杂度与故障面。
+- **配置文件（YAML/TOML）替代环境变量**：三层都扩展后变量会变多，但引入配置解析依赖会打破「零依赖」卖点。倾向于保持环境变量 + 分组命名规范化。
+- **Go plugin / WASM 动态插件**：破坏单二进制与离线部署优势，编译期注册（当前做法）已足够。
+- **用 LDAP 替代 CAS 做认证**：LDAP 做认证涉及密码托管与传输安全，复杂度远高于现有 CAS 方案。
+- **数据库 / Redis 依赖**：会破坏无状态与零依赖特征；当前内存缓存对单实例部署已足够。
+
+---
+
+## 五、参与贡献
+
+- 扩展点实现请附带契约测试（`contract_test.go`）
+- 新增配置项须同步更新 `docs/00-配置参考.md` 与 `.env.example`
+- 涉及密钥的改动请确认脱敏链路覆盖（参考 `sanitizeReqErr` / `redactURL`）
+- 提交前跑 `go vet ./...`、`go test -race ./...`、`gofmt -l .`

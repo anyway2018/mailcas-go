@@ -1,17 +1,21 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
 )
 
 // server 承载所有依赖，供各 HTTP handler 使用。
+// 三层依赖均以接口注入（认证 Authenticator / 来源 MailResolver / 目标 LoginTarget），
+// 便于各自独立扩展而不影响主流程。
 type server struct {
 	cfg         *Config
 	client      *http.Client
-	resolver    MailResolver  // 工号->邮箱映射，可插拔
-	exmail      *exmailClient // 企业邮 API 客户端（含独立 token 缓存）
+	auth        Authenticator // 身份认证协议，可插拔（当前仅 CAS）
+	resolver    MailResolver  // 身份->邮箱映射，可插拔
+	target      LoginTarget   // 登录目标，可插拔（当前仅腾讯企业邮）
 	metrics     *metrics
 	logger      *slog.Logger
 	rateLimiter *rateLimiter // /login 限流器，nil 表示未启用
@@ -19,20 +23,24 @@ type server struct {
 
 func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 	client := newHTTPClient(cfg.HTTPTimeout)
+	auth, err := newAuthenticator(cfg, client)
+	if err != nil {
+		return nil, err
+	}
 	resolver, err := newMailResolver(cfg, client)
 	if err != nil {
 		return nil, err
 	}
+	target, err := newLoginTarget(cfg, client)
+	if err != nil {
+		return nil, err
+	}
 	return &server{
-		cfg:      cfg,
-		client:   client,
-		resolver: resolver,
-		exmail: &exmailClient{
-			client:  client,
-			cfg:     cfg,
-			cache:   &tokenCache{},
-			apiBase: defaultExmailAPIBase,
-		},
+		cfg:         cfg,
+		client:      client,
+		auth:        auth,
+		resolver:    resolver,
+		target:      target,
 		metrics:     newMetrics(),
 		logger:      logger,
 		rateLimiter: newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.RateLimitMaxIPs),
@@ -41,8 +49,8 @@ func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 
 // handleLogin 是核心单点登录入口。
 //
-// 流程：无 ticket -> 302 到 CAS 登录页；带 ticket -> 校验 CAS 取工号 ->
-// 映射邮箱账号 -> 换取企业邮一次性免密链接 -> 302 进邮箱。
+// 流程：未携带凭据 -> 302 到认证中心登录页；已携带凭据 -> 认证取得身份 ->
+// 映射邮箱账号 -> 换取目标邮箱一次性免密链接 -> 302 进邮箱。
 //
 // 任一环节失败都 302 到 FALLBACK_URL，绝不向用户暴露 500 错误页。
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -50,25 +58,22 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	logBase := []any{"school", s.cfg.SchoolName}
 
-	ticket := r.URL.Query().Get("ticket")
-	if ticket == "" {
-		// 第一步：未携带 ST 票据，重定向到 CAS 登录页
-		noStoreRedirect(w, r, s.cfg.casLoginRedirect())
-		return
-	}
-
-	// 第二步：用 ST 向 CAS 校验，取得身份标识（工号）与 CAS 3.0 属性
-	identity, err := validateCASIdentity(ctx, s.client, s.cfg, ticket)
+	// 第一步：认证。请求未携带凭据时不是失败，而是把浏览器重定向到认证中心登录页。
+	identity, err := s.auth.Authenticate(ctx, r)
 	if err != nil {
-		s.metrics.incFailure("cas")
-		s.logger.Warn("cas validate failed",
-			append(logBase, "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
+		if errors.Is(err, errNoCredential) {
+			noStoreRedirect(w, r, s.auth.LoginRedirect())
+			return
+		}
+		s.metrics.incFailure(s.auth.Name())
+		s.logger.Warn("authenticate failed",
+			append(logBase, "auth", s.auth.Name(), "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
 		noStoreRedirect(w, r, s.cfg.FallbackURL)
 		return
 	}
 	uid := identity.UID
 
-	// 第三步：按配置的映射来源，把 CAS 身份解析为邮箱登录账号
+	// 第二步：按配置的映射来源，把身份解析为邮箱登录账号
 	info, err := s.resolver.Resolve(ctx, identity)
 	if err != nil {
 		s.metrics.incFailure("resolve")
@@ -78,7 +83,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 第三步半：账号状态校验。企业微信通讯录 status 语义：
+	// 第三步：账号状态校验。企业微信通讯录 status 语义：
 	//   1=已激活 2=已禁用 4=未激活 5=退出企业。
 	// 已禁用/已退出成员不允许换取一次性免密链接，直接兜底，避免给失效账号发放登录凭据。
 	// 未激活(4)与未知(0)暂不拦截：部分学校通讯录未回填 status，误拦会导致正常成员无法登录。
@@ -94,8 +99,8 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 第四步：用邮箱账号换取腾讯企业邮一次性免密登录链接
-	loginURL, err := s.exmail.getLoginURL(ctx, info.Mail)
+	// 第四步：用邮箱账号向登录目标换取一次性免密登录链接
+	loginURL, err := s.target.GetLoginURL(ctx, info.Mail)
 	if err != nil {
 		s.metrics.incFailure("get_login_url")
 		s.logger.Warn("get_login_url failed",

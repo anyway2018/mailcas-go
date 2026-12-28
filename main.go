@@ -90,8 +90,15 @@ func main() {
 		}
 	}()
 
+	// 先注册退出信号，再做启动预热：预热最长 5 秒，若这期间收到 SIGTERM/SIGINT，
+	// 未注册信号会走默认行为直接终止进程，无法优雅关闭（限流器后台协程、连接等）。
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+	// 端口已监听、服务已就绪后预热一次 token 缓存，消除首个请求的冷启动。
+	// 放在 Serve 之后执行：即使上游不可达导致预热超时，也不影响服务接收请求。
+	// 预热失败仅告警，不阻塞启动（详见 warmup.go）。
+	srv.warmup(context.Background())
 
 	select {
 	case err := <-errCh:

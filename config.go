@@ -25,6 +25,10 @@ type Config struct {
 
 	MailResolver string // 身份->邮箱映射来源，支持 "wecom"（企业微信通讯录）与 "cas"（CAS 属性直取）
 
+	MailTarget string // 登录目标，支持 "tencent"（腾讯企业邮）；预留 netease（网易企业邮）
+
+	AuthProvider string // 身份认证协议，支持 "cas"；预留 oidc / saml
+
 	CASMailAttributes []string // cas 模式下候选邮箱属性名，按优先级尝试（大小写不敏感）
 
 	WecomCorpID         string // 企业微信 corpid（仅 wecom 模式需要）
@@ -69,6 +73,8 @@ func loadConfig() (*Config, error) {
 		CASLoginPath:        normalizePath(getEnv("CAS_LOGIN_PATH", "/login")),
 		CASValidatePath:     normalizePath(getEnv("CAS_VALIDATE_PATH", "/serviceValidate")),
 		MailResolver:        strings.ToLower(getEnv("MAIL_RESOLVER", "wecom")),
+		MailTarget:          strings.ToLower(getEnv("MAIL_TARGET", "tencent")),
+		AuthProvider:        strings.ToLower(getEnv("AUTH_PROVIDER", "cas")),
 		CASMailAttributes:   parseAttrList(getEnv("CAS_MAIL_ATTRIBUTE", "email,mail")),
 		WecomCorpID:         getEnv("WXWORK_CORPID", ""),
 		WecomSecret:         getEnv("WXWORK_CONTACT_SECRET", ""),
@@ -173,6 +179,18 @@ func loadConfig() (*Config, error) {
 	if !isValidLogLevel(cfg.LogLevel) {
 		return nil, fmt.Errorf("不支持的 LOG_LEVEL=%q", cfg.LogLevel)
 	}
+
+	// 登录目标与认证协议白名单校验（当前各仅一个实现，接口已就绪便于后续扩展）
+	switch cfg.MailTarget {
+	case "tencent":
+	default:
+		return nil, fmt.Errorf("不支持的 MAIL_TARGET=%q，目前仅支持 tencent（网易企业邮接入方案见 docs/05）", cfg.MailTarget)
+	}
+	switch cfg.AuthProvider {
+	case "cas":
+	default:
+		return nil, fmt.Errorf("不支持的 AUTH_PROVIDER=%q，目前仅支持 cas（OIDC / SAML 扩展分析见 docs/06）", cfg.AuthProvider)
+	}
 	return cfg, nil
 }
 
@@ -252,9 +270,11 @@ func (c *Config) summary() []any {
 	fields := []any{
 		"school", c.SchoolName,
 		"service_url", c.serviceURL(),
+		"auth_provider", c.AuthProvider,
 		"cas_login", c.CASBaseURL + c.CASLoginPath,
 		"cas_validate", c.CASBaseURL + c.CASValidatePath,
 		"resolver", c.MailResolver,
+		"mail_target", c.MailTarget,
 		"fallback_url", c.FallbackURL,
 		"exmail_corpid", maskID(c.ExmailCorpID),
 		"http_timeout", c.HTTPTimeout.String(),

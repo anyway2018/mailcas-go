@@ -57,7 +57,7 @@ func TestGetLoginURLSuccessAndCache(t *testing.T) {
 
 	e := newExmailClient(apiBase)
 	for i := 0; i < 3; i++ {
-		got, err := e.getLoginURL(context.Background(), "shi@example.edu.cn")
+		got, err := e.GetLoginURL(context.Background(), "shi@example.edu.cn")
 		if err != nil || got != "https://exmail.example.edu.cn/sso?code=ONCE" {
 			t.Fatalf("第 %d 次 getLoginURL 失败: got=%q err=%v", i, got, err)
 		}
@@ -86,7 +86,7 @@ func TestGetLoginURLTokenRefresh(t *testing.T) {
 	})
 
 	e := newExmailClient(apiBase)
-	got, err := e.getLoginURL(context.Background(), "shi@example.edu.cn")
+	got, err := e.GetLoginURL(context.Background(), "shi@example.edu.cn")
 	if err != nil || got != "https://exmail.example.edu.cn/sso?code=ONCE" {
 		t.Fatalf("token 刷新重试失败: got=%q err=%v", got, err)
 	}
@@ -106,7 +106,7 @@ func TestGetLoginURLError(t *testing.T) {
 	})
 
 	e := newExmailClient(apiBase)
-	if _, err := e.getLoginURL(context.Background(), "shi@example.edu.cn"); err == nil {
+	if _, err := e.GetLoginURL(context.Background(), "shi@example.edu.cn"); err == nil {
 		t.Fatalf("企业邮返回 60011 应报错")
 	}
 }

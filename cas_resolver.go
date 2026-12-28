@@ -18,13 +18,13 @@ type casAttrResolver struct {
 	mailAttrs []string // 候选属性名，按优先级依次尝试（大小写不敏感）
 }
 
-// Resolve 实现 MailResolver 接口，从 CAS 属性中取邮箱账号。
-func (r *casAttrResolver) Resolve(_ context.Context, identity casIdentity) (MailInfo, error) {
+// Resolve 实现 MailResolver 接口，从认证属性中取邮箱账号。
+func (r *casAttrResolver) Resolve(_ context.Context, identity Identity) (MailInfo, error) {
 	if len(identity.Attributes) == 0 {
 		return MailInfo{}, fmt.Errorf("CAS 响应未携带任何属性：请确认 CAS_VALIDATE_PATH 指向 CAS 3.0 属性端点（如 /p3/serviceValidate），且 CAS 应用已配置释放 email 属性")
 	}
 	for _, name := range r.mailAttrs {
-		val, ok := lookupCASAttr(identity.Attributes, name)
+		val, ok := lookupAttr(identity.Attributes, name)
 		if !ok || strings.TrimSpace(val) == "" {
 			continue
 		}

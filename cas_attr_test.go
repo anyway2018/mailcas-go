@@ -88,10 +88,10 @@ func TestValidateCASIdentityAttributes(t *testing.T) {
 
 func TestLookupCASAttrCaseInsensitive(t *testing.T) {
 	attrs := map[string]string{"Email": "a@example.edu.cn"}
-	if v, ok := lookupCASAttr(attrs, "email"); !ok || v != "a@example.edu.cn" {
+	if v, ok := lookupAttr(attrs, "email"); !ok || v != "a@example.edu.cn" {
 		t.Fatalf("应大小写不敏感命中，实际 v=%q ok=%v", v, ok)
 	}
-	if _, ok := lookupCASAttr(attrs, "mail"); ok {
+	if _, ok := lookupAttr(attrs, "mail"); ok {
 		t.Fatalf("不存在的属性不应命中")
 	}
 }
@@ -100,7 +100,7 @@ func TestLookupCASAttrCaseInsensitive(t *testing.T) {
 func TestCASAttrResolver(t *testing.T) {
 	r := &casAttrResolver{mailAttrs: []string{"email", "mail"}}
 
-	info, err := r.Resolve(context.Background(), casIdentity{
+	info, err := r.Resolve(context.Background(), Identity{
 		UID: "24548", Attributes: map[string]string{"email": "shi@example.edu.cn", "displayName": "石老师"},
 	})
 	if err != nil || info.Mail != "shi@example.edu.cn" || info.Status != 0 {
@@ -108,7 +108,7 @@ func TestCASAttrResolver(t *testing.T) {
 	}
 
 	// 候选属性回退 + 大小写不敏感
-	info, err = r.Resolve(context.Background(), casIdentity{
+	info, err = r.Resolve(context.Background(), Identity{
 		UID: "t001", Attributes: map[string]string{"MAIL": "stu@stu.example.edu.cn"},
 	})
 	if err != nil || info.Mail != "stu@stu.example.edu.cn" {
@@ -116,20 +116,20 @@ func TestCASAttrResolver(t *testing.T) {
 	}
 
 	// 无属性（CAS 2.0 端点）
-	if _, err := r.Resolve(context.Background(), casIdentity{UID: "24548"}); err == nil ||
+	if _, err := r.Resolve(context.Background(), Identity{UID: "24548"}); err == nil ||
 		!strings.Contains(err.Error(), "CAS 3.0") {
 		t.Fatalf("无属性应给出 CAS 3.0 端点提示，实际: %v", err)
 	}
 
 	// 属性都不匹配
-	if _, err := r.Resolve(context.Background(), casIdentity{
+	if _, err := r.Resolve(context.Background(), Identity{
 		UID: "24548", Attributes: map[string]string{"name": "石老师"},
 	}); err == nil || !strings.Contains(err.Error(), "未找到邮箱字段") {
 		t.Fatalf("缺少邮箱属性应报明确错误，实际: %v", err)
 	}
 
 	// 邮箱格式非法
-	if _, err := r.Resolve(context.Background(), casIdentity{
+	if _, err := r.Resolve(context.Background(), Identity{
 		UID: "24548", Attributes: map[string]string{"email": "not-an-email"},
 	}); err == nil || !strings.Contains(err.Error(), "不是合法邮箱") {
 		t.Fatalf("非法邮箱应报错，实际: %v", err)

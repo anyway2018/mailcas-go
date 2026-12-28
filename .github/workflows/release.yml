@@ -1,0 +1,177 @@
+name: Release
+
+# 打 tag 时触发，产出预编译二进制与离线部署包，发布到 GitHub Releases。
+#
+# 设计目的：学校内网常无法访问 Docker Hub / Go 模块代理，
+# `docker compose up --build` 会卡在拉取 golang:1.23-alpine。
+# 提供预编译静态二进制与离线包后，内网可直接运行，无需编译环境。
+on:
+  push:
+    tags:
+      - 'v*'
+  # 允许手动触发（不发布，仅验证构建产物），便于调整工作流时先试跑
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 构建 ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            ext: tar.gz
+          - os: linux
+            arch: arm64
+            ext: tar.gz
+          - os: darwin
+            arch: amd64
+            ext: tar.gz
+          - os: darwin
+            arch: arm64
+            ext: tar.gz
+          - os: windows
+            arch: amd64
+            ext: zip
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 打 tag 时需要完整历史以生成准确的 commit 与版本号
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: 解析版本号
+        id: ver
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+
+      - name: 编译静态二进制
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
+        run: |
+          BIN="mailcas"
+          if [ "$GOOS" = "windows" ]; then BIN="mailcas.exe"; fi
+          go build -trimpath \
+            -ldflags="-s -w -X main.version=${{ steps.ver.outputs.version }} -X main.commit=${{ steps.ver.outputs.commit }}" \
+            -o "dist/${BIN}" .
+
+      - name: 组装离线部署包
+        run: |
+          set -euo pipefail
+          NAME="mailcas-go_${{ steps.ver.outputs.version }}_${{ matrix.os }}_${{ matrix.arch }}"
+          mkdir -p "dist/${NAME}"
+          # 二进制
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            cp dist/mailcas.exe "dist/${NAME}/"
+          else
+            cp dist/mailcas "dist/${NAME}/"
+            chmod +x "dist/${NAME}/mailcas"
+          fi
+          # 部署所需的全部文件：配置模板、编排文件、脚本、文档
+          cp .env.example README.md CHANGELOG.md LICENSE "dist/${NAME}/"
+          cp docker-compose.yml Dockerfile "dist/${NAME}/"
+          cp -r scripts "dist/${NAME}/"
+          cp -r docs "dist/${NAME}/"
+          # deploy 目录含证书等运行时产物，仅保留模板与占位文件
+          mkdir -p "dist/${NAME}/deploy/certs" "dist/${NAME}/deploy/certbot-webroot"
+          cp -r deploy/nginx "dist/${NAME}/deploy/"
+          touch "dist/${NAME}/deploy/certs/.gitkeep" "dist/${NAME}/deploy/certbot-webroot/.gitkeep"
+
+      - name: 打包
+        run: |
+          set -euo pipefail
+          cd dist
+          NAME="mailcas-go_${{ steps.ver.outputs.version }}_${{ matrix.os }}_${{ matrix.arch }}"
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            zip -qr "${NAME}.zip" "${NAME}"
+            echo "ASSET=${NAME}.zip" >> "$GITHUB_ENV"
+          else
+            tar -czf "${NAME}.tar.gz" "${NAME}"
+            echo "ASSET=${NAME}.tar.gz" >> "$GITHUB_ENV"
+          fi
+          # 校验和随包发布，便于内网核对完整性
+          sha256sum "${ASSET}" > "${ASSET}.sha256"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: 发布到 GitHub Releases
+    needs: build
+    runs-on: ubuntu-latest
+    # 手动触发时只验证构建，不发布
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: 生成发布说明
+        id: notes
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          # 从 CHANGELOG 提取当前版本条目；找不到则回退为通用说明
+          BODY="$(awk -v ver="## ${VERSION}" '
+            $0 ~ "^"ver { flag=1; next }
+            flag && /^## / { exit }
+            flag { print }
+          ' CHANGELOG.md)"
+          if [ -z "${BODY// /}" ]; then
+            BODY="详见 [CHANGELOG.md](CHANGELOG.md)。"
+          fi
+          {
+            echo "body<<EOF"
+            echo "## 离线部署"
+            echo ""
+            echo "下载对应平台的压缩包并解压，无需编译环境："
+            echo ""
+            echo '```bash'
+            echo "tar -xzf mailcas-go_${VERSION}_linux_amd64.tar.gz"
+            echo "cd mailcas-go_${VERSION}_linux_amd64"
+            echo "cp .env.example .env && vim .env"
+            echo "./mailcas"
+            echo '```'
+            echo ""
+            echo "校验完整性：\`sha256sum -c *.sha256\`"
+            echo ""
+            echo "## 变更内容"
+            echo ""
+            echo "${BODY}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body: ${{ steps.notes.outputs.body }}
+          files: assets/*
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}

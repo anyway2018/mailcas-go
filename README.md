@@ -13,13 +13,15 @@
 ## 核心特性
 
 - **零代码接入**：全部学校差异（CAS 地址与路径、回调路由、身份→邮箱映射、兜底地址、超时）都通过环境变量配置，代码不含任何学校专属默认值。
+- **三层可插拔架构**：认证层 `Authenticator` / 来源层 `MailResolver` / 目标层 `LoginTarget` 各有接口与工厂，接入新认证协议、新邮箱来源、新登录目标均无需改动主流程；配套契约测试让第三方实现可自证合规。
 - **两种邮箱映射来源**：`MAIL_RESOLVER=wecom` 按工号查企业微信通讯录 `biz_mail`；`MAIL_RESOLVER=cas` 直接从 CAS 3.0 校验属性取「电子邮箱」，适配没有企业微信的老版本腾讯企业邮，无需任何 `WXWORK_*` 密钥。
 - **纯标准库**：`go.mod` 无任何第三方依赖，单二进制 + 单容器，适合学校内网离线编译与部署。
-- **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token。
+- **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token（启动时主动预热一次，避免首个请求冷启动）。
+- **离线部署**：打 tag 自动发布多平台预编译二进制与离线部署包（含 arm64，适配国产化服务器），内网无需编译环境即可运行。
 - **安全基线**：只读根文件系统、非 root 运行、丢弃全部 capabilities、TLS 证书校验、结构化脱敏日志、`Cache-Control: no-store` 防重放、`/login` 按 IP 令牌桶限流防刷票。
 - **可观测性**：`/healthz` 存活探活、`/readyz` 深度就绪探测（CAS / 企业微信 / 企业邮）、`/metrics` Prometheus 指标（含耗时 histogram 分位数）、构建版本注入。
 - **一键 HTTPS**：可选 `tls` profile 内置 Nginx + Certbot 容器，自动申请与续期 Let's Encrypt 证书、80 跳 443、`/metrics` 不对外暴露，无需宿主机 cron 或挂载 `docker.sock`。
-- **工程规范**：单元测试、`go vet`、`make check-env`、GitHub Actions CI。
+- **工程规范**：单元测试（含接口契约测试）、`go vet`、`make check-env`、GitHub Actions CI + Release、Gitee Go CI。
 
 ## 快速开始（一校一份，三步上线）
 
@@ -66,49 +68,61 @@ curl http://127.0.0.1:8080/metrics   # 查看指标与 mailcas_build_info
 
 ```
 mailcas-go/
-├── main.go               # 入口、路由、优雅退出、panic 恢复、日志初始化
+├── main.go               # 入口、路由、优雅退出、panic 恢复、启动预热、日志初始化
 ├── config.go             # 配置加载、校验、service/CAS URL 构造、脱敏配置摘要
+├── identity.go           # Identity（认证结果，与协议无关）+ 属性查找
+├── auth.go               # Authenticator 接口与认证协议工厂（可插拔）
 ├── resolver.go           # MailResolver 接口与映射来源工厂（可插拔）
+├── target.go             # LoginTarget 接口与登录目标工厂（可插拔）
 ├── wecom.go              # wecomResolver：企业微信通讯录 gettoken + user/get
 ├── cas_resolver.go       # casAttrResolver：直接从 CAS 3.0 属性取邮箱（无企业微信）
 ├── cas.go                # CAS 2.0/3.0 ST 票据校验（XML，含 attributes 解析）
-├── exmail.go             # 腾讯企业邮：gettoken + get_login_url
+├── exmail.go             # 腾讯企业邮：gettoken + get_login_url（实现 LoginTarget）
 ├── httpclient.go         # 带超时与 TLS 校验的 HTTP 客户端
 ├── token.go              # 并发安全的 token 缓存
 ├── handler.go            # /login 主流程编排 + /healthz
 ├── readyz.go             # /readyz 深度就绪探测（CAS / 企业微信 / 企业邮）
+├── warmup.go             # 启动时预热 token 缓存，消除首个请求冷启动
 ├── ratelimit.go          # /login 按 IP 令牌桶限流中间件
 ├── metrics.go            # /metrics Prometheus 指标
+├── contract_test.go      # MailResolver / LoginTarget 契约测试
 ├── *_test.go             # 单元测试
-├── Makefile              # build / test / vet / fmt / check-env / docker-*
+├── Makefile              # build / dist / test / vet / fmt / check-env / docker-*
 ├── Dockerfile            # 多阶段构建，静态二进制，版本注入
 ├── docker-compose.yml    # 单实例编排 + 安全加固 + 可选 tls profile（nginx/certbot）
 ├── .env.example          # 配置模板（每校复制一份 .env）
 ├── deploy/               # HTTPS 运行时挂载目录（证书/ACME 验证/Nginx 配置模板）
-├── .github/workflows/ci.yml  # GitHub Actions CI：vet / test / build / docker build
+├── .github/workflows/ci.yml      # GitHub Actions CI：vet / test / build / docker build
+├── .github/workflows/release.yml # GitHub Actions Release：多平台二进制 + 离线部署包
 ├── .workflow/ci.yml      # Gitee Go CI：gofmt / vet / test / build
 ├── go.mod
 ├── README.md             # 本文件
+├── ROADMAP.md            # 演进路线与扩展点说明
 ├── CHANGELOG.md          # 版本变更记录
 ├── LICENSE               # MIT 许可证
 ├── CONTRIBUTING.md       # 贡献指南
 ├── SECURITY.md           # 安全漏洞报告策略
 ├── CODE_OF_CONDUCT.md    # 贡献者行为准则
 └── docs/
-    ├── 00-配置参考.md          # 全部配置项、校验规则、映射扩展方式
+    ├── 00-配置参考.md          # 全部配置项、校验规则、三层扩展点
     ├── 01-开发指南.md          # 代码结构、业务流程、本地运行与测试
-    ├── 02-部署指南.md          # 环境准备、凭据获取、Docker/Nginx、升级回滚
+    ├── 02-部署指南.md          # 环境准备、凭据获取、Docker/Nginx、离线部署、升级回滚
     ├── 03-接入验收清单.md      # 部署上线前的检查清单与验收用例
-    └── 04-运维与故障排查.md    # 日常维护、监控指标、告警、错误码速查
+    ├── 04-运维与故障排查.md    # 日常维护、监控指标、告警、错误码速查
+    ├── 05-网易企业邮箱接入方案备忘.md    # 目标层扩展：网易企业邮接入方案
+    └── 06-架构扩展备忘录-认证来源与目标.md # 认证层 / 来源层 / 目标层扩展分析
 ```
 
 ## 文档导航
 
-- [配置参考](docs/00-配置参考.md) — 全部配置项、校验规则、映射来源扩展
+- [配置参考](docs/00-配置参考.md) — 全部配置项、校验规则、三层扩展点
 - [开发指南](docs/01-开发指南.md) — 代码结构、业务流程、本地运行与测试
-- [部署指南](docs/02-部署指南.md) — 环境准备、凭据获取、Docker/Nginx 与一键 HTTPS、升级回滚
+- [部署指南](docs/02-部署指南.md) — 环境准备、凭据获取、Docker/Nginx 与一键 HTTPS、离线部署、升级回滚
 - [接入验收清单](docs/03-接入验收清单.md) — 上线前检查清单与端到端验收用例
 - [运维与故障排查](docs/04-运维与故障排查.md) — 日常维护、监控指标、告警、错误码速查
+- [网易企业邮箱接入方案](docs/05-网易企业邮箱接入方案备忘.md) — 目标层扩展：接口机制、字段映射、待确认事项
+- [架构扩展备忘录](docs/06-架构扩展备忘录-认证来源与目标.md) — 认证层 / 来源层 / 目标层扩展方向与工作量分析
+- [演进路线](ROADMAP.md) — 已完成、进行中与规划中的方向
 - [贡献指南](CONTRIBUTING.md) — 如何参与开发、提交规范与代码约定
 - [安全策略](SECURITY.md) — 安全漏洞报告渠道与已知安全基线
 

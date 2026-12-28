@@ -1,4 +1,4 @@
-.PHONY: build test vet fmt run check-env docker-build docker-up docker-down ssl-setup ssl-renew clean
+.PHONY: build dist test vet fmt run check-env docker-build docker-up docker-down ssl-setup ssl-renew clean
 
 APP := mailcas
 GO ?= go
@@ -9,6 +9,23 @@ LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 ## 编译二进制（纯标准库，零外部依赖，注入版本信息）
 build:
 	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o $(APP) .
+
+## 组装离线部署包（当前平台），产物在 dist/ 下，无需编译环境即可部署
+## 与 .github/workflows/release.yml 的打包内容保持一致
+dist:
+	@rm -rf dist
+	@mkdir -p dist
+	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/mailcas .
+	@NAME="mailcas-go_$(VERSION)_$$($(GO) env GOOS)_$$($(GO) env GOARCH)"; \
+	  mkdir -p "dist/$$NAME/deploy/certs" "dist/$$NAME/deploy/certbot-webroot"; \
+	  cp dist/mailcas "dist/$$NAME/" && chmod +x "dist/$$NAME/mailcas"; \
+	  cp .env.example README.md CHANGELOG.md LICENSE docker-compose.yml Dockerfile "dist/$$NAME/"; \
+	  cp -r scripts docs "dist/$$NAME/"; \
+	  cp -r deploy/nginx "dist/$$NAME/deploy/"; \
+	  touch "dist/$$NAME/deploy/certs/.gitkeep" "dist/$$NAME/deploy/certbot-webroot/.gitkeep"; \
+	  rm -f dist/mailcas; \
+	  ( cd dist && tar -czf "$$NAME.tar.gz" "$$NAME" && sha256sum "$$NAME.tar.gz" > "$$NAME.tar.gz.sha256" ); \
+	  echo "离线部署包已生成: dist/$$NAME.tar.gz"
 
 ## 运行全部单元测试
 test:
@@ -76,3 +93,4 @@ check-env:
 ## 清理编译产物
 clean:
 	rm -f $(APP)
+	rm -rf dist

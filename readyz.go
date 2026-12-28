@@ -9,7 +9,9 @@ import (
 
 // readyCheck 描述一次就绪探测的单项结果。
 type readyCheck struct {
-	Name string `json:"name"` // 依赖名：cas / wecom / exmail
+	// Name 是依赖名，取自各层实现的 Name()：认证层（cas）、来源层（wecom）、
+	// 目标层（tencent）。接入新协议/新目标后名称会随之变化，告警规则请勿硬编码。
+	Name string `json:"name"`
 	OK   bool   `json:"ok"`
 	// 失败原因（脱敏后），成功时为空。仅用于日志与排查，不含任何密钥。
 	Detail string `json:"detail,omitempty"`
@@ -66,7 +68,7 @@ func (s *server) readyChecks(ctx context.Context) []readyCheck {
 		checks = append(checks, s.checkWecomReady(ctx))
 	}
 
-	checks = append(checks, s.checkExmailReady(ctx))
+	checks = append(checks, s.checkTargetReady(ctx))
 	return checks
 }
 
@@ -74,19 +76,27 @@ func (s *server) readyChecks(ctx context.Context) []readyCheck {
 // 用不带 ticket 的 GET 探测（多数 CAS 会返回 400/500 或错误 XML，但能证明
 // 端点可达且 TLS 握手成功），只要请求能发出并收到 HTTP 响应即视为「就绪」；
 // 连接失败/超时才判为不就绪。不校验具体响应语义，避免误判 CAS 的各类错误页。
+//
+// 已知局限：本方法直接使用 CAS 配置构造探测 URL，因此仅适用于 CAS 认证实现。
+// 接入 OIDC / SAML 时，应把「认证中心可达性探测」下沉为 Authenticator 的可选接口
+// （类似 targetProber），而非在此硬编码协议细节（见 ROADMAP.md）。
 func (s *server) checkCASReady(ctx context.Context) readyCheck {
+	name := "cas"
+	if s.auth != nil {
+		name = s.auth.Name()
+	}
 	u := s.cfg.CASBaseURL + s.cfg.CASValidatePath
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return readyCheck{Name: "cas", OK: false, Detail: "构造探测请求失败"}
+		return readyCheck{Name: name, OK: false, Detail: "构造探测请求失败"}
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return readyCheck{Name: "cas", OK: false, Detail: sanitizeReqErr(err, u).Error()}
+		return readyCheck{Name: name, OK: false, Detail: sanitizeReqErr(err, u).Error()}
 	}
 	resp.Body.Close()
 	// 收到任意 HTTP 响应（含 4xx/5xx）都说明端点可达，仅连接层失败才算不就绪。
-	return readyCheck{Name: "cas", OK: true}
+	return readyCheck{Name: name, OK: true}
 }
 
 // checkWecomReady 探测企业微信通讯录 token 获取能力。
@@ -102,10 +112,19 @@ func (s *server) checkWecomReady(ctx context.Context) readyCheck {
 	return readyCheck{Name: "wecom", OK: true}
 }
 
-// checkExmailReady 探测企业邮 token 获取能力。
-func (s *server) checkExmailReady(ctx context.Context) readyCheck {
-	if _, err := s.exmail.accessToken(ctx, ""); err != nil {
-		return readyCheck{Name: "exmail", OK: false, Detail: err.Error()}
+// checkTargetReady 探测登录目标侧的凭据可用性。
+// 目标实现 targetProber 接口时主动探测；未实现（如无需预热凭据的目标）视为就绪。
+func (s *server) checkTargetReady(ctx context.Context) readyCheck {
+	name := "target"
+	if s.target != nil {
+		name = s.target.Name()
 	}
-	return readyCheck{Name: "exmail", OK: true}
+	p, ok := s.target.(targetProber)
+	if !ok {
+		return readyCheck{Name: name, OK: true}
+	}
+	if err := p.probeToken(ctx); err != nil {
+		return readyCheck{Name: name, OK: false, Detail: err.Error()}
+	}
+	return readyCheck{Name: name, OK: true}
 }
