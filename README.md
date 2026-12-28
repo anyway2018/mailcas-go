@@ -1,6 +1,6 @@
 # mailcas-go
 
-[![Go Version](https://img.shields.io/badge/Go-1.21%2B-00ADD8.svg?logo=go&logoColor=white)](go.mod)
+[![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
@@ -16,8 +16,8 @@
 - **两种邮箱映射来源**：`MAIL_RESOLVER=wecom` 按工号查企业微信通讯录 `biz_mail`；`MAIL_RESOLVER=cas` 直接从 CAS 3.0 校验属性取「电子邮箱」，适配没有企业微信的老版本腾讯企业邮，无需任何 `WXWORK_*` 密钥。
 - **纯标准库**：`go.mod` 无任何第三方依赖，单二进制 + 单容器，适合学校内网离线编译与部署。
 - **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token。
-- **安全基线**：只读根文件系统、非 root 运行、丢弃全部 capabilities、TLS 证书校验、结构化脱敏日志、`Cache-Control: no-store` 防重放。
-- **可观测性**：`/healthz` 健康检查、`/metrics` Prometheus 指标、构建版本注入。
+- **安全基线**：只读根文件系统、非 root 运行、丢弃全部 capabilities、TLS 证书校验、结构化脱敏日志、`Cache-Control: no-store` 防重放、`/login` 按 IP 令牌桶限流防刷票。
+- **可观测性**：`/healthz` 存活探活、`/readyz` 深度就绪探测（CAS / 企业微信 / 企业邮）、`/metrics` Prometheus 指标（含耗时 histogram 分位数）、构建版本注入。
 - **一键 HTTPS**：可选 `tls` profile 内置 Nginx + Certbot 容器，自动申请与续期 Let's Encrypt 证书、80 跳 443、`/metrics` 不对外暴露，无需宿主机 cron 或挂载 `docker.sock`。
 - **工程规范**：单元测试、`go vet`、`make check-env`、GitHub Actions CI。
 
@@ -76,6 +76,8 @@ mailcas-go/
 ├── httpclient.go         # 带超时与 TLS 校验的 HTTP 客户端
 ├── token.go              # 并发安全的 token 缓存
 ├── handler.go            # /login 主流程编排 + /healthz
+├── readyz.go             # /readyz 深度就绪探测（CAS / 企业微信 / 企业邮）
+├── ratelimit.go          # /login 按 IP 令牌桶限流中间件
 ├── metrics.go            # /metrics Prometheus 指标
 ├── *_test.go             # 单元测试
 ├── Makefile              # build / test / vet / fmt / check-env / docker-*

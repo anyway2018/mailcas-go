@@ -37,17 +37,20 @@ func main() {
 	mux := http.NewServeMux()
 	// 健康检查与指标接口固定挂载，不受 LOGIN_PATH 影响
 	mux.HandleFunc("/healthz", srv.handleHealthz)
+	mux.HandleFunc("/readyz", srv.handleReadyz)
 	mux.HandleFunc("/metrics", srv.metrics.handleMetrics)
 
 	// 登录入口：LOGIN_PATH 为 "/" 时直接兜底所有未匹配路径；
 	// 否则单独注册 LOGIN_PATH，并把根路径也指向登录入口以兼容直接访问域名。
+	// 登录入口统一经过限流中间件保护，防止恶意刷票反复触发上游调用。
+	loginHandler := srv.rateLimitMiddleware(srv.handleLogin)
 	if cfg.LoginPath == "/" {
-		mux.HandleFunc("/", srv.handleLogin)
+		mux.HandleFunc("/", loginHandler)
 	} else {
-		mux.HandleFunc(cfg.LoginPath, srv.handleLogin)
+		mux.HandleFunc(cfg.LoginPath, loginHandler)
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/" {
-				srv.handleLogin(w, r)
+				loginHandler(w, r)
 				return
 			}
 			http.NotFound(w, r)
@@ -103,6 +106,9 @@ func main() {
 	defer cancel()
 	if err := httpServer.Shutdown(ctx); err != nil {
 		logger.Error("优雅关闭超时", "err", err)
+	}
+	if srv.rateLimiter != nil {
+		srv.rateLimiter.stop()
 	}
 	logger.Info("mailcas-go 已停止")
 }

@@ -39,6 +39,10 @@ type Config struct {
 	HTTPTimeout    time.Duration // 单次上游 HTTP 请求超时
 	TokenCacheSkew time.Duration // token 提前过期时间，避免临界失效
 	LogLevel       string        // debug / info / warn / error
+
+	RateLimitRPS    int // /login 每 IP 限流平均速率（令牌/秒），0 表示不限流
+	RateLimitBurst  int // /login 每 IP 限流桶容量（允许的突发量）
+	RateLimitMaxIPs int // 限流器最多跟踪的 IP 数，超出后新 IP 直接拒绝
 }
 
 // serviceURL 返回注册给 CAS 的服务地址。
@@ -89,6 +93,18 @@ func loadConfig() (*Config, error) {
 	}
 	cfg.HTTPTimeout = time.Duration(timeoutSec) * time.Second
 
+	// 限流配置：0 表示关闭该维度的限制
+	cfg.RateLimitRPS = parseNonNegativeInt("RATE_LIMIT_RPS", getEnv("RATE_LIMIT_RPS", "5"))
+	cfg.RateLimitBurst = parseNonNegativeInt("RATE_LIMIT_BURST", getEnv("RATE_LIMIT_BURST", "20"))
+	cfg.RateLimitMaxIPs = parseNonNegativeInt("RATE_LIMIT_MAX_IPS", getEnv("RATE_LIMIT_MAX_IPS", "10000"))
+	// RPS 与 burst 需同时开启或同时关闭，避免只设一个导致语义混乱
+	if (cfg.RateLimitRPS == 0) != (cfg.RateLimitBurst == 0) {
+		return nil, fmt.Errorf("RATE_LIMIT_RPS 与 RATE_LIMIT_BURST 必须同时为 0（关闭限流）或同时为正数")
+	}
+	if cfg.RateLimitRPS > 0 && cfg.RateLimitMaxIPs <= 0 {
+		return nil, fmt.Errorf("RATE_LIMIT_MAX_IPS 必须为正整数")
+	}
+
 	// 必填项校验：缺失则启动失败（fail fast），避免带着空密钥或误连默认学校上线。
 	// 企业微信密钥仅在 MAIL_RESOLVER=wecom 时必填；cas 模式由 CAS 属性直接提供邮箱，无需企业微信。
 	required := map[string]string{
@@ -134,7 +150,7 @@ func loadConfig() (*Config, error) {
 	}
 
 	// LOGIN_PATH 不能与内建端点冲突
-	if cfg.LoginPath == "/healthz" || cfg.LoginPath == "/metrics" {
+	if cfg.LoginPath == "/healthz" || cfg.LoginPath == "/readyz" || cfg.LoginPath == "/metrics" {
 		return nil, fmt.Errorf("LOGIN_PATH 不能为内建端点 %s", cfg.LoginPath)
 	}
 
@@ -195,6 +211,16 @@ func validateHTTPURL(name, val string) error {
 	return nil
 }
 
+// parseNonNegativeInt 解析非负整数配置项，非法值返回 0（调用方据此关闭或报错）。
+// 相比在 loadConfig 中逐个 strconv.Atoi + 判错，这里统一收敛，非法时回退为 0。
+func parseNonNegativeInt(name, val string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(val))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
 // isValidLogLevel 判断日志级别是否在允许范围内。
 func isValidLogLevel(lv string) bool {
 	switch lv {
@@ -234,6 +260,11 @@ func (c *Config) summary() []any {
 		"http_timeout", c.HTTPTimeout.String(),
 		"token_cache_skew", c.TokenCacheSkew.String(),
 		"log_level", c.LogLevel,
+	}
+	if c.RateLimitRPS > 0 {
+		fields = append(fields, "rate_limit", fmt.Sprintf("%d rps / burst %d", c.RateLimitRPS, c.RateLimitBurst))
+	} else {
+		fields = append(fields, "rate_limit", "off")
 	}
 	if c.MailResolver == "cas" {
 		fields = append(fields, "cas_mail_attribute", strings.Join(c.CASMailAttributes, ","))

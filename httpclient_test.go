@@ -86,7 +86,12 @@ func TestMetricsAndNoStoreHeaders(t *testing.T) {
 		`mailcas_sso_failure_total{stage="cas"} 1`,
 		`mailcas_sso_failure_total{stage="resolve"} 1`,
 		`mailcas_sso_failure_total{stage="get_login_url"} 1`,
-		"mailcas_sso_duration_ms_avg 150.00",
+		// 耗时已由平均值 gauge 升级为 histogram（sum/count + 分桶）
+		"mailcas_sso_duration_ms_sum 300",
+		"mailcas_sso_duration_ms_count 2",
+		`mailcas_sso_duration_ms_bucket{le="200"} 2`,
+		`mailcas_sso_duration_ms_bucket{le="+Inf"} 2`,
+		"mailcas_sso_rejected_total 0",
 		"mailcas_build_info{version=",
 	} {
 		if !strings.Contains(body, want) {

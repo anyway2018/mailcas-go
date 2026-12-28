@@ -8,12 +8,13 @@ import (
 
 // server 承载所有依赖，供各 HTTP handler 使用。
 type server struct {
-	cfg      *Config
-	client   *http.Client
-	resolver MailResolver  // 工号->邮箱映射，可插拔
-	exmail   *exmailClient // 企业邮 API 客户端（含独立 token 缓存）
-	metrics  *metrics
-	logger   *slog.Logger
+	cfg         *Config
+	client      *http.Client
+	resolver    MailResolver  // 工号->邮箱映射，可插拔
+	exmail      *exmailClient // 企业邮 API 客户端（含独立 token 缓存）
+	metrics     *metrics
+	logger      *slog.Logger
+	rateLimiter *rateLimiter // /login 限流器，nil 表示未启用
 }
 
 func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
@@ -32,8 +33,9 @@ func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 			cache:   &tokenCache{},
 			apiBase: defaultExmailAPIBase,
 		},
-		metrics: newMetrics(),
-		logger:  logger,
+		metrics:     newMetrics(),
+		logger:      logger,
+		rateLimiter: newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.RateLimitMaxIPs),
 	}, nil
 }
 
@@ -80,6 +82,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	//   1=已激活 2=已禁用 4=未激活 5=退出企业。
 	// 已禁用/已退出成员不允许换取一次性免密链接，直接兜底，避免给失效账号发放登录凭据。
 	// 未激活(4)与未知(0)暂不拦截：部分学校通讯录未回填 status，误拦会导致正常成员无法登录。
+	//
+	// 语义边界：status 是企业微信通讯录特有的概念，仅 wecomResolver 会返回非零值；
+	// casAttrResolver（MAIL_RESOLVER=cas）永远返回 Status=0，因此本拦截对 cas 模式
+	// 是空操作——这是有意的，cas 模式由 CAS 属性直接提供邮箱，不涉及账号启停状态。
 	if info.Status == 2 || info.Status == 5 {
 		s.metrics.incFailure("resolve")
 		s.logger.Warn("account disabled",
