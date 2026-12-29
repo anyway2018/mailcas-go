@@ -128,11 +128,69 @@ func TestCASAttrResolver(t *testing.T) {
 		t.Fatalf("缺少邮箱属性应报明确错误，实际: %v", err)
 	}
 
-	// 邮箱格式非法
+	// 邮箱格式非法（唯一候选不含 @，全部候选失败后报错）
 	if _, err := r.Resolve(context.Background(), Identity{
 		UID: "24548", Attributes: map[string]string{"email": "not-an-email"},
 	}); err == nil || !strings.Contains(err.Error(), "不是合法邮箱") {
 		t.Fatalf("非法邮箱应报错，实际: %v", err)
+	}
+}
+
+// TestAttrResolverFallbackSkipsInvalidCandidate 验证候选属性按优先级回退：
+// 首个候选存在但不是合法邮箱时不得终止解析，而应继续尝试后续候选。
+// 真实场景：CAS 常同时释放 email（个人邮箱或工号）与 mail（企业邮账号）。
+func TestAttrResolverFallbackSkipsInvalidCandidate(t *testing.T) {
+	r := &attrResolver{mailAttrs: []string{"email", "mail"}}
+
+	info, err := r.Resolve(context.Background(), Identity{
+		UID: "24548", Attributes: map[string]string{
+			"email": "24548",              // 首个候选非法（工号）
+			"mail":  "shi@example.edu.cn", // 次个候选才是企业邮账号
+		},
+	})
+	if err != nil {
+		t.Fatalf("首个候选非法时应回退到后续候选，实际报错: %v", err)
+	}
+	if info.Mail != "shi@example.edu.cn" {
+		t.Fatalf("应命中次个候选 mail，实际: %+v", info)
+	}
+
+	// 空值候选同样应跳过，而非终止解析
+	info, err = r.Resolve(context.Background(), Identity{
+		UID: "24548", Attributes: map[string]string{
+			"email": "   ",
+			"mail":  "shi@example.edu.cn",
+		},
+	})
+	if err != nil || info.Mail != "shi@example.edu.cn" {
+		t.Fatalf("空值候选应跳过并回退: info=%+v err=%v", info, err)
+	}
+}
+
+// TestAttrResolverErrorNoAttrValueLeak 验证错误信息只含属性名、不含属性值。
+// 属性值属于 PII，而该错误会同时进入 WARN 日志与审计文件（safeErr 只脱 URL query）。
+func TestAttrResolverErrorNoAttrValueLeak(t *testing.T) {
+	r := &attrResolver{mailAttrs: []string{"email", "mail"}}
+	const secretVal = "zhangsan-secret"
+
+	_, err := r.Resolve(context.Background(), Identity{
+		UID: "24548", Attributes: map[string]string{
+			"email": secretVal,
+			"mail":  secretVal,
+		},
+	})
+	if err == nil {
+		t.Fatalf("全部候选非法应报错")
+	}
+	if strings.Contains(err.Error(), secretVal) {
+		t.Errorf("错误信息泄露了属性值: %v", err)
+	}
+	if strings.Contains(safeErr(err), secretVal) {
+		t.Errorf("写入审计的 reason 泄露了属性值: %q", safeErr(err))
+	}
+	// 仍应保留属性名，便于运维定位
+	if !strings.Contains(err.Error(), "email") {
+		t.Errorf("错误信息应保留属性名以便排查: %v", err)
 	}
 }
 

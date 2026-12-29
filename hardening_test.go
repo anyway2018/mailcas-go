@@ -359,6 +359,51 @@ func TestReadyzConcurrentProbesMerged(t *testing.T) {
 	}
 }
 
+// TestReadyzClientCancelDoesNotPolluteCache 验证探测与请求生命周期解耦：
+// 客户端断开（LB 探活超时 / K8s readinessProbe 超时 / 巡检脚本 Ctrl-C）不得让
+// 「不就绪」结果被写入 TTL 缓存，否则实例会在整个 TTL 内对所有后续请求持续返回 503。
+func TestReadyzClientCancelDoesNotPolluteCache(t *testing.T) {
+	slowCAS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond) // 放大「探测未完成时请求已取消」的窗口
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowCAS.Close()
+
+	cfg := &Config{
+		CASBaseURL:      slowCAS.URL,
+		CASValidatePath: "/p3/serviceValidate",
+		HTTPTimeout:     2 * time.Second,
+		ReadyCacheTTL:   5 * time.Second,
+	}
+	client := newHTTPClient(cfg.HTTPTimeout)
+	srv := &server{
+		cfg:      cfg,
+		client:   client,
+		auth:     &casAuthenticator{client: client, cfg: cfg},
+		resolver: &attrResolver{mailAttrs: []string{"email"}},
+		target:   stubTarget{},
+		logger:   newLogger("error"),
+	}
+	srv.readyCache.ttl = cfg.ReadyCacheTTL
+
+	// 第一次：请求 ctx 在探测完成前就被取消，模拟客户端断开。
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	checks1, ready1, cached1 := srv.readyzResult(ctx)
+	if cached1 {
+		t.Fatalf("首次探测不应命中缓存")
+	}
+	if !ready1 {
+		t.Fatalf("探测必须与请求生命周期解耦：上游健康时应就绪，实际 checks=%+v", checks1)
+	}
+
+	// 第二次：全新正常请求必须探到真实上游状态，而不是读到被污染的缓存。
+	checks2, ready2, _ := srv.readyzResult(context.Background())
+	if !ready2 {
+		t.Fatalf("客户端取消不得污染缓存：第二次探测应就绪，实际 checks=%+v", checks2)
+	}
+}
+
 // TestStartupWarnings 验证弱安全姿态会在启动时被明确提示（不阻断启动）。
 func TestStartupWarnings(t *testing.T) {
 	cfg := &Config{

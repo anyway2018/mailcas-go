@@ -19,6 +19,9 @@ type readyCheck struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// readyProbeTimeout 是单次就绪探测的独立超时上限。
+const readyProbeTimeout = 5 * time.Second
+
 // readyCache 是 /readyz 探测结果的带 TTL 缓存，并保证同一时刻只有一个探测在跑。
 //
 // 为什么需要缓存：/readyz 会真实请求 CAS 与上游 token 接口。若负载均衡、K8s
@@ -150,8 +153,16 @@ func (s *server) readyzResult(ctx context.Context) (checks []readyCheck, ready b
 		}
 	}
 
-	// 就绪探测的上游调用可能较慢，用独立超时保护，避免拖死探测协程。
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// 探测必须与请求生命周期解耦，这是本函数最关键的一条约束。
+	//
+	// 若用请求 ctx 派生探测超时，客户端一旦断开（K8s readinessProbe 超时、LB 探活
+	// 中断、巡检脚本 Ctrl-C、浏览器刷新），探测就会中途失败并返回「不就绪」；
+	// 而该结果又会被 finish 写入 TTL 缓存，导致实例在整整一个 TTL 内对所有后续
+	// 请求持续返回 503——一次客户端取消即可触发摘流量甚至重启循环。
+	//
+	// 因此这里用 WithoutCancel 剥离取消信号与截止时间，再叠加独立固定超时：
+	// 探测结果只反映上游真实状态，与「谁在问、问的人还在不在」完全无关。
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readyProbeTimeout)
 	defer cancel()
 
 	checks, ready = s.probeReady(probeCtx)

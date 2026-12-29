@@ -1,5 +1,37 @@
 # 变更记录
 
+## v3.9.2 — 修复 /readyz 缓存污染与属性候选回退 / PII 泄露
+
+> 两处 P0 缺陷修复，**不改架构、不新增配置、不引入依赖**，现有部署升级即可受益。
+
+### 修复 1：/readyz 探测结果被请求取消污染缓存
+
+- **问题**：`readyzResult` 用请求 ctx 派生探测超时，探测失败后仍无条件 `finish`
+  写入 TTL 缓存。客户端一旦断开（K8s readinessProbe 超时、LB 探活中断、巡检脚本
+  Ctrl-C、浏览器刷新），探测即中途失败并把「不就绪」缓存，导致实例在**整整一个 TTL
+  内对所有后续请求持续返回 503**，可能触发摘流量甚至重启循环。
+- **修复**：探测改用 `context.WithoutCancel(ctx)` + 独立固定超时 `readyProbeTimeout`
+  （5 秒），探测结果只反映上游真实状态，与「谁在问、问的人还在不在」完全无关。
+- **回归测试**：`TestReadyzClientCancelDoesNotPolluteCache`（还原修复后必失败）。
+
+### 修复 2：属性候选不回退 + 属性原值泄露进日志与审计
+
+- **问题 A**：`attrResolver` 遇到第一个非空但不含 `@` 的属性就报错终止，不再尝试
+  后续候选，与 `docs/00-配置参考.md` 承诺的「按顺序取第一个非空且含 `@` 的值」不符。
+  认证中心同时释放 `email`（个人邮箱/工号）与 `mail`（企业邮账号）时会直接登录失败。
+- **问题 B**：错误信息 `认证属性 %s=%q 不是合法邮箱地址` 把属性原值带进 WARN 日志与
+  审计 `reason`（`safeErr` 只脱 URL query，脱不到这里），造成 PII 泄露。
+- **修复**：不含 `@` 的候选记入 `invalid` 后 `continue` 尝试下一个，全部候选失败才报错；
+  错误信息只保留属性**名**、不含属性**值**。
+- **回归测试**：`TestAttrResolverFallbackSkipsInvalidCandidate`、
+  `TestAttrResolverErrorNoAttrValueLeak`（还原修复后均失败）。
+
+### 验证
+
+- `gofmt -l .` 无输出、`go vet ./...`、`go build`、`go test -race ./...` 全绿。
+- 已用「临时还原修复」反向验证三个新测试均能捕获原缺陷。
+- `docs/04-运维与故障排查.md` 同步更新属性映射排查表与 `/readyz` 缓存说明。
+
 ## v3.9.1 — 认证层扩展地基（零协议改动，现有 CAS 部署行为不变）
 
 > 承接 `ROADMAP.md`「二、企业侧兼容」第 0 步：为后续接入 OIDC / SAML / 前置网关
