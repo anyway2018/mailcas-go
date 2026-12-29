@@ -1,5 +1,13 @@
 # 变更记录
 
+## 文档修订（不升版本）— 对齐企业微信 biz_mail 新建应用限制与 CAS 推荐结论
+
+> 仅文档与配置注释修订，代码、默认值与版本号均不变（仍为 v3.8.1）。源于真实环境实测：腾讯企业邮走 CAS 属性取邮箱可单点登录通过，走企业微信 `biz_mail` 走不通。
+
+- 补记企业微信权限收紧的第二条限制：**2022-06-20 起新建自建应用 / 代开发应用调用 `user/get` 不再返回 `biz_mail` 等敏感字段**（须 OAuth2 `snsapi_privateinfo` 手工授权 + `user_ticket`，无法服务端按工号静默读取）；此前的「通讯录同步 secret 48009」是另一条独立限制。
+- 明确选型结论：`MAIL_RESOLVER=wecom` 仅适用于 2022-06-20 前创建的存量自建应用；**新建部署推荐 `MAIL_RESOLVER=cas`**，由 CAS 3.0 `p3/serviceValidate` 属性端点直接释放邮箱。
+- 同步修订 `.env.example`、`README.md`、`docs/00`、`docs/02`、`docs/03`、`docs/04` 的相关注释、选型说明、验收清单与故障排查表。
+
 ## v3.8.1 — 修复网易 ssoAuthTokenExpiredTime 字符串类型
 
 > 联调修复版本：网易企业邮箱开放平台实际把 `ssoAuthTokenExpiredTime` 以 JSON 字符串返回（如 `"1799120703"`），而 v3.8.0 按 `int64` 解析，导致 `json.Unmarshal` 失败、整条登录链路在换取 `ssoAuthToken` 阶段即中断。既有腾讯企业邮部署行为不变。

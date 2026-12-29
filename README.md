@@ -14,7 +14,7 @@
 
 - **零代码接入**：全部学校差异（CAS 地址与路径、回调路由、身份→邮箱映射、兜底地址、超时）都通过环境变量配置，代码不含任何学校专属默认值。
 - **三层可插拔架构**：认证层 `Authenticator` / 来源层 `MailResolver` / 目标层 `LoginTarget` 各有接口与工厂，接入新认证协议、新邮箱来源、新登录目标均无需改动主流程；配套契约测试让第三方实现可自证合规。
-- **两种邮箱映射来源**：`MAIL_RESOLVER=wecom` 按工号查企业微信通讯录 `biz_mail`；`MAIL_RESOLVER=cas` 直接从 CAS 3.0 校验属性取「电子邮箱」，适配没有企业微信的老版本企业邮，无需任何 `WXWORK_*` 密钥。
+- **两种邮箱映射来源**：`MAIL_RESOLVER=cas`（**推荐**）直接从 CAS 3.0 属性端点取「电子邮箱」，无需任何 `WXWORK_*` 密钥，适配新建企业微信应用及无企业微信场景；`MAIL_RESOLVER=wecom` 按工号查企业微信通讯录 `biz_mail`，**仅适用于 2022-06-20 前创建的存量自建应用**（新建应用 `user/get` 已不再返回 `biz_mail` 等敏感字段，无法服务端静默读取）。
 - **两种登录目标**：`MAIL_TARGET=tencent`（腾讯企业邮 `get_login_url`）/ `MAIL_TARGET=netease`（网易企业邮箱三步换签名 `ssoAuthToken` + `ssoSign` + 拼一次性 URL，邮箱拆分与动态 `endpoint` 自动处理）。无论目标是谁，企业邮箱账号统一取 `biz_mail`。
 - **纯标准库**：`go.mod` 无任何第三方依赖，单二进制 + 单容器，适合学校内网离线编译与部署。
 - **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token（启动时主动预热一次，避免首个请求冷启动）。
@@ -56,8 +56,8 @@ curl http://127.0.0.1:8080/metrics   # 查看指标与 mailcas_build_info
         │
         ├─ 1. 校验 CAS 票据，取得身份标识（UID）与 CAS 3.0 属性
         ├─ 2. 按 MAIL_RESOLVER 解析邮箱账号：
-        │       wecom = 用 UID 查企业微信通讯录 biz_mail
-        │       cas   = 直接从 CAS 属性取 email（无企业微信场景）
+        │       wecom = 用 UID 查企业微信通讯录 biz_mail（仅存量自建应用）
+        │       cas   = 直接从 CAS 属性取 email（推荐：新建应用 / 无企业微信场景）
         ├─ 3. 校验账号状态（wecom 模式已禁用/已退出成员直接兜底拦截）
         ├─ 4. 按 MAIL_TARGET 换取一次性免密登录链接：
         │       tencent = 企业邮 get_login_url（约 300 秒有效）
