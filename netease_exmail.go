@@ -30,10 +30,35 @@ type neteaseAPIResp[T any] struct {
 	Data    T      `json:"data"`
 }
 
+// flexibleInt64 兼容 JSON 数字与数字字符串（如 7200 或 "7200"）。
+// 网易企业邮箱开放平台实测把 ssoAuthTokenExpiredTime 以字符串返回（如 "1799120703"），
+// 而白皮书示例及部分环境返回数字，因此这里统一按「数字或数字字符串」解析。
+// 无法解析为整数时（如日期格式字符串、null、空串）回退为 0，交由 neteaseTokenTTL
+// 走保守 TTL——过期时间只影响缓存时长，不应因格式差异阻断已成功签发的 token。
+type flexibleInt64 int64
+
+func (f *flexibleInt64) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		*f = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		*f = 0
+		return nil
+	}
+	*f = flexibleInt64(n)
+	return nil
+}
+
 // neteaseSSOAuthTokenData 是 /api/pub/token/ssoAuthToken 的 data。
 type neteaseSSOAuthTokenData struct {
-	SSOAuthToken            string `json:"ssoAuthToken"`
-	SSOAuthTokenExpiredTime int64  `json:"ssoAuthTokenExpiredTime"`
+	SSOAuthToken            string        `json:"ssoAuthToken"`
+	SSOAuthTokenExpiredTime flexibleInt64 `json:"ssoAuthTokenExpiredTime"`
 }
 
 // neteaseSSOSignData 是 /api/sso/ssoSign 的 data。
@@ -137,7 +162,7 @@ func (n *neteaseExmailClient) ssoAuthToken(ctx context.Context, stale string) (s
 			resp.Code, safeNeteaseMessage(resp.Message))
 	}
 
-	ttl := neteaseTokenTTL(resp.Data.SSOAuthTokenExpiredTime, n.cfg.TokenCacheSkew)
+	ttl := neteaseTokenTTL(int64(resp.Data.SSOAuthTokenExpiredTime), n.cfg.TokenCacheSkew)
 	n.cache.set(resp.Data.SSOAuthToken, ttl)
 	return resp.Data.SSOAuthToken, nil
 }

@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.8.1 — 修复网易 ssoAuthTokenExpiredTime 字符串类型
+
+> 联调修复版本：网易企业邮箱开放平台实际把 `ssoAuthTokenExpiredTime` 以 JSON 字符串返回（如 `"1799120703"`），而 v3.8.0 按 `int64` 解析，导致 `json.Unmarshal` 失败、整条登录链路在换取 `ssoAuthToken` 阶段即中断。既有腾讯企业邮部署行为不变。
+
+- `netease_exmail.go`：新增 `flexibleInt64` 类型，兼容 JSON 数字与数字字符串；无法解析为整数时回退为 0，交由 `neteaseTokenTTL` 走保守 TTL，确保过期时间字段格式差异不会阻断已成功签发的 token。
+- `netease_exmail_test.go`：新增 `TestNeteaseFlexibleInt64`（数字/相对秒数/秒与毫秒时间戳字符串/空串/null/日期格式兜底）与 `TestNeteaseGetLoginURLStringExpiry`（字符串型过期时间端到端三步链路）。
+- 验证：`gofmt` / `go vet` / `go test -race` 全绿，覆盖率 87.1%。
+
 ## v3.8.0 — 网易企业邮箱接入（目标层）
 
 > 本版本为**功能扩展**版本：既有腾讯企业邮部署行为与全部指标完全不变，仅需把 `MAIL_TARGET` 切到 `netease` 并填写网易三件套即可启用网易企业邮箱单点登录。

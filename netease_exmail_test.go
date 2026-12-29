@@ -342,3 +342,54 @@ func TestLoginTargetContract_Netease(t *testing.T) {
 		wantURLSub: "entry.qiye.163.com",
 	})
 }
+
+// TestNeteaseFlexibleInt64 锁定 ssoAuthTokenExpiredTime 的数字/字符串双形态兼容。
+// 网易线上实测把该字段以 JSON 字符串返回（如 "1799120703"），白皮书示例为数字，
+// 解析失败曾导致整个 ssoAuthToken 调用失败、用户无法登录。
+func TestNeteaseFlexibleInt64(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		want int64
+	}{
+		{"数字", `7200`, 7200},
+		{"相对秒数字符串", `"7200"`, 7200},
+		{"秒时间戳字符串", `"1799120703"`, 1799120703},
+		{"毫秒时间戳字符串", `"1799120703000"`, 1799120703000},
+		{"空字符串", `""`, 0},
+		{"null", `null`, 0},
+		{"日期格式兜底为0", `"2026-12-29 12:00:00"`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var d neteaseSSOAuthTokenData
+			if err := json.Unmarshal([]byte(`{"ssoAuthToken":"T","ssoAuthTokenExpiredTime":`+tc.json+`}`), &d); err != nil {
+				t.Fatalf("解析失败: %v", err)
+			}
+			if int64(d.SSOAuthTokenExpiredTime) != tc.want {
+				t.Fatalf("got=%d want=%d", d.SSOAuthTokenExpiredTime, tc.want)
+			}
+		})
+	}
+}
+
+// TestNeteaseGetLoginURLStringExpiry 端到端验证：网易返回字符串型 ssoAuthTokenExpiredTime
+// 时整条三步链路仍可正常换取登录链接。
+func TestNeteaseGetLoginURLStringExpiry(t *testing.T) {
+	apiBase := newNeteaseTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/pub/token/ssoAuthToken":
+			_, _ = w.Write([]byte(`{"code":0,"success":true,"message":"","data":{"ssoAuthToken":"SSO_TOK","ssoAuthTokenExpiredTime":"1799120703"}}`))
+		case "/api/sso/ssoSign":
+			_, _ = w.Write([]byte(`{"code":0,"success":true,"message":"","data":{"sign":"SIGN_ONCE","endpoint":"entry.qiye.163.com"}}`))
+		}
+	})
+	c := newNeteaseClient(apiBase)
+	got, err := c.GetLoginURL(context.Background(), "shi@renan163.com")
+	if err != nil {
+		t.Fatalf("字符串型过期时间不应阻断登录: %v", err)
+	}
+	if !strings.Contains(got, "sso_token=SIGN_ONCE") || !strings.Contains(got, "account_name=shi") {
+		t.Fatalf("登录链接不符: %s", got)
+	}
+}
