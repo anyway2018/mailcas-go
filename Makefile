@@ -11,16 +11,20 @@ build:
 	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o $(APP) .
 
 ## 组装离线部署包（当前平台），产物在 dist/ 下，无需编译环境即可部署
-## 与 .github/workflows/release.yml 的打包内容保持一致
+## 与 .github/workflows/release.yml 的打包内容保持一致：
+##   - 文档只带 docs/00~04；docs/05-*、docs/06-* 是本地规划备忘（.gitignore 排除），
+##     release.yml 干净检出本就不含它们，这里必须同样排除，否则本地包与发布包内容不一致。
+##   - 带上 .env.tencent.example（腾讯实例模板），与发布包保持一致。
 dist:
 	@rm -rf dist
 	@mkdir -p dist
 	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/mailcas .
 	@NAME="mailcas-go_$(VERSION)_$$($(GO) env GOOS)_$$($(GO) env GOARCH)"; \
-	  mkdir -p "dist/$$NAME/deploy/certs" "dist/$$NAME/deploy/certbot-webroot"; \
+	  mkdir -p "dist/$$NAME/deploy/certs" "dist/$$NAME/deploy/certbot-webroot" "dist/$$NAME/docs"; \
 	  cp dist/mailcas "dist/$$NAME/" && chmod +x "dist/$$NAME/mailcas"; \
-	  cp .env.example README.md CHANGELOG.md LICENSE docker-compose.yml Dockerfile "dist/$$NAME/"; \
-	  cp -r scripts docs "dist/$$NAME/"; \
+	  cp .env.example .env.tencent.example README.md CHANGELOG.md LICENSE docker-compose.yml Dockerfile "dist/$$NAME/"; \
+	  cp -r scripts "dist/$$NAME/"; \
+	  for f in docs/0[0-4]-*.md; do cp "$$f" "dist/$$NAME/docs/"; done; \
 	  cp -r deploy/nginx "dist/$$NAME/deploy/"; \
 	  touch "dist/$$NAME/deploy/certs/.gitkeep" "dist/$$NAME/deploy/certbot-webroot/.gitkeep"; \
 	  rm -f dist/mailcas; \

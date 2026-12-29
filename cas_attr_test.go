@@ -103,7 +103,7 @@ func TestCASAttrResolver(t *testing.T) {
 	info, err := r.Resolve(context.Background(), Identity{
 		UID: "24548", Attributes: map[string]string{"email": "shi@example.edu.cn", "displayName": "石老师"},
 	})
-	if err != nil || info.Mail != "shi@example.edu.cn" || info.Status != 0 {
+	if err != nil || info.Mail != "shi@example.edu.cn" {
 		t.Fatalf("命中 email 失败: info=%+v err=%v", info, err)
 	}
 

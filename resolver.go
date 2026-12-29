@@ -2,10 +2,13 @@ package main
 
 import "context"
 
-// MailInfo 是映射结果：邮箱登录账号 + 账号状态（仅用于日志/审计）。
+// MailInfo 是映射结果：邮箱登录账号。
+//
+// 【v3.9.3 变更】移除了原 `Status int` 字段。该字段自 v3.9.0 移除企业微信通讯录
+// 来源后已无任何生产者（恒为 0），主流程也从不读取它，契约测试同样不校验——
+// 留着只会误导第三方实现者以为需要填写。第三方 resolver 只需返回 Mail。
 type MailInfo struct {
-	Mail   string // 传给企业邮 get_login_url 的登录账号，如 user@example.edu.cn
-	Status int    // 上游返回的账号状态，供日志审计，0 表示未知
+	Mail string // 传给企业邮 get_login_url 的登录账号，如 user@example.edu.cn
 }
 
 // MailResolver 把认证得到的身份信息解析为邮箱登录账号。

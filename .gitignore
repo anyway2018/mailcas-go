@@ -12,6 +12,10 @@ mailcas
 # 忽略 WorkBuddy 项目工作数据（工作日志等，不属于代码交付物）
 .workbuddy/
 
+# 忽略独立审计日志运行时产物（含 uid 等身份标识，不入库；由 compose 挂载到 /var/log/mailcas）
+audit/
+*.jsonl
+
 # 忽略 HTTPS 运行时产物（证书含私钥、ACME 验证文件、生成的 HTTPS 配置含具体域名）
 deploy/certs/*
 !deploy/certs/.gitkeep

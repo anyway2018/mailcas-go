@@ -404,3 +404,63 @@ func TestLoadConfigNeteaseTarget(t *testing.T) {
 		t.Fatalf("未知 MAIL_TARGET 应拒绝启动")
 	}
 }
+
+// TestLoadConfigRateLimitFailFast 验证限流配置的非法值必须拒绝启动（v3.9.3 修正）。
+//
+// 旧实现 parseNonNegativeInt 解析失败回退 0，RPS 与 BURST 同时非法时双双变成 0，
+// 恰好通过「必须同时为 0」的校验，限流被静默关闭且只剩一条 WARN——
+// 运维以为防护已生效，实则完全裸奔。安全开关一律 fail fast。
+func TestLoadConfigRateLimitFailFast(t *testing.T) {
+	for _, tc := range []struct{ key, val string }{
+		{"RATE_LIMIT_RPS", "2O"}, // 字母 O 冒充数字 0
+		{"RATE_LIMIT_RPS", "abc"},
+		{"RATE_LIMIT_RPS", "-1"},
+		{"RATE_LIMIT_RPS", "1.5"},
+		{"RATE_LIMIT_BURST", "1OO"},
+		{"RATE_LIMIT_BURST", "abc"},
+		{"RATE_LIMIT_BURST", "-5"},
+		{"RATE_LIMIT_MAX_IPS", "many"},
+		{"RATE_LIMIT_MAX_IPS", "-1"},
+	} {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			setValidConfig(t)
+			t.Setenv(tc.key, tc.val)
+			if _, err := loadConfig(); err == nil {
+				t.Fatalf("%s=%q 非法应拒绝启动（不得静默回退 0）", tc.key, tc.val)
+			}
+		})
+	}
+
+	// 两个限流项同时非法时也必须拒绝（这是旧实现最危险的静默关闭路径）
+	setValidConfig(t)
+	t.Setenv("RATE_LIMIT_RPS", "2O")
+	t.Setenv("RATE_LIMIT_BURST", "1OO")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("RPS 与 BURST 同时非法应拒绝启动，不得静默关闭限流")
+	}
+
+	// 显式双 0 仍是合法的「关闭限流」，且必须产生启动告警
+	setValidConfig(t)
+	t.Setenv("RATE_LIMIT_RPS", "0")
+	t.Setenv("RATE_LIMIT_BURST", "0")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("显式关闭限流应合法: %v", err)
+	}
+	if cfg.RateLimitRPS != 0 || cfg.RateLimitBurst != 0 {
+		t.Fatalf("显式 0 应被保留: %+v", cfg)
+	}
+	if !strings.Contains(strings.Join(cfg.startupWarnings(), "\n"), "已关闭应用层限流") {
+		t.Error("关闭限流应产生启动告警")
+	}
+
+	// 正常值仍应正确解析
+	setValidConfig(t)
+	t.Setenv("RATE_LIMIT_RPS", "100")
+	t.Setenv("RATE_LIMIT_BURST", "500")
+	t.Setenv("RATE_LIMIT_MAX_IPS", "20000")
+	cfg, err = loadConfig()
+	if err != nil || cfg.RateLimitRPS != 100 || cfg.RateLimitBurst != 500 || cfg.RateLimitMaxIPs != 20000 {
+		t.Fatalf("正常限流值解析失败: cfg=%+v err=%v", cfg, err)
+	}
+}

@@ -362,3 +362,33 @@ func TestRecoverMiddleware(t *testing.T) {
 		t.Fatalf("期望 500，实际 %d", rec.Code)
 	}
 }
+
+// TestLoginMethodNotAllowed 验证登录入口仅接受 GET / HEAD（v3.9.3 加固）。
+// 本入口是纯浏览器跳转语义，POST/PUT 等方法没有合法用途，
+// 此前不限制方法等于给攻击者多留了一条触发限流与认证链路的路径。
+func TestLoginMethodNotAllowed(t *testing.T) {
+	srv := &server{
+		cfg:      &Config{LoginPath: "/login", FallbackURL: "https://mail.example.edu.cn/"},
+		auth:     stubAuth{},
+		resolver: &errResolver{err: errors.New("不应被调用")},
+		target:   fixedURLTarget{name: "stub", url: "https://stub.example.com/sso"},
+		metrics:  newMetrics(),
+		logger:   newLogger("error"),
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
+		rec := httptest.NewRecorder()
+		srv.handleLogin(rec, httptest.NewRequest(method, "/login", nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /login 应返回 405，实际 %d", method, rec.Code)
+		}
+		if got := rec.Header().Get("Allow"); got != "GET, HEAD" {
+			t.Errorf("%s 应带 Allow: GET, HEAD，实际 %q", method, got)
+		}
+	}
+	// GET 仍应正常进入流程（此处因无凭据而 302 到认证中心登录页）
+	rec := httptest.NewRecorder()
+	srv.handleLogin(rec, httptest.NewRequest(http.MethodGet, "/login", nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("GET /login 应正常进入流程（302），实际 %d", rec.Code)
+	}
+}

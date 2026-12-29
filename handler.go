@@ -40,9 +40,17 @@ func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 独立审计日志：打开失败**不拒绝启动**，降级为 WARN 并继续。
+	//
+	// 原因：容器默认 read_only 且未挂载审计卷时，配了 AUDIT_LOG_PATH 就会打不开文件；
+	// 审计属可观测性能力，让整个登录服务因此起不来代价过大。降级后常规 INFO/WARN
+	// 日志仍完整记录每次登录结果，只是失去独立审计文件。
+	// 需要「审计不可写即拒绝启动」的强合规场景可由部署层用 --check-config 先行校验。
 	auditor, err := newAuditor(cfg.AuditLogPath, cfg.SchoolName)
 	if err != nil {
-		return nil, err
+		logger.Warn("独立审计日志不可用，已降级为仅常规日志（不阻塞启动）",
+			"path", cfg.AuditLogPath, "err", err)
+		auditor = nil
 	}
 	srv := &server{
 		cfg:         cfg,
@@ -66,7 +74,18 @@ func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 // 映射邮箱账号 -> 换取目标邮箱一次性免密链接 -> 302 进邮箱。
 //
 // 任一环节失败都 302 到 FALLBACK_URL，绝不向用户暴露 500 错误页。
+//
+// 【v3.9.3 加固】仅接受 GET / HEAD。本入口是纯浏览器跳转语义（CAS 回调带 ticket 的
+// GET），POST/PUT 等方法没有任何合法用途，却会走完限流与认证链路；此前不限制方法
+// 等于给攻击者多留了一条触发上游调用的路径。405 属于协议层响应而非业务错误页，
+// 与 /healthz、/readyz、/metrics 的处理保持一致。
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	start := time.Now()
 	ctx := r.Context()
 	logBase := []any{"school", s.cfg.SchoolName}

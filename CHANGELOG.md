@@ -1,5 +1,72 @@
 # 变更记录
 
+## v3.9.3 — P1/P2 安全加固与依赖维护
+
+> 承接 v3.9.2 的 P0 修复，继续处理诊断出的 P1（依赖 EOL、审计拒绝启动、限流 fail-open）
+> 与 P2（文档失实、测试盲区、死字段、打包不一致）。**不改架构、不新增配置项、不引入第三方依赖**。
+
+### P1-1：升级已 EOL 的 Go 与 Alpine 基础镜像
+
+- **问题**：`go.mod`、`Dockerfile`、CI 三处均锁在 Go 1.23（2025-08-12 EOL）与
+  Alpine 3.20（2026-04-01 EOL），镜像内标准库与基础系统拿不到任何安全补丁；
+  本地工具链已是 go1.27.5，说明声明与实际构建环境严重漂移。
+- **修复**：builder 升为 `golang:1.27-alpine3.24`、运行阶段升为 `alpine:3.24`
+  （支持至 2028-06-01）；`go.mod` 的 `go` 指令升为 `1.26`（当前受支持的最早版本，
+  允许 1.26 / 1.27 两个工具链构建）；GitHub Actions 与 Gitee 流水线同步升至 `1.27`。
+- **CI 补安全扫描**：新增独立 `security` job 跑 `govulncheck`（标准库/依赖 CVE）
+  与 `staticcheck`（扩展静态检查）。工具用 `go install` 装到临时目录，**不写入 `go.mod`**，
+  不破坏「零第三方依赖」特征。刻意未纳入 gosec（本地无法稳定安装验证，避免流水线长期变红）。
+
+### P1-2：只读文件系统下审计日志导致拒绝启动
+
+- **问题**：compose 设 `read_only: true` 且无任何 volumes，而 `newAuditor` 打不开文件
+  即返回 error → `newServer` 失败 → `os.Exit(1)`。运维照文档配
+  `AUDIT_LOG_PATH=/var/log/mailcas/audit.jsonl` 会直接起不来。
+- **修复**：`newServer` 改为记录 WARN 并降级为 nil 审计器（常规 INFO/WARN 日志仍完整
+  记录登录结果），不再阻塞启动；`--check-config` 新增 `checkAuditWritable` 显式探测
+  并输出 `[OK] audit_log: <路径>` / `[WARN] 独立审计日志不可写（启动时将降级为仅常规日志）`，
+  把「配了却没生效」在部署前暴露出来；`docker-compose.yml` 内置挂载
+  `${AUDIT_LOG_DIR:-./audit} → /var/log/mailcas`（需 `chown 10001:10001`）。
+
+### P1-3：限流配置非法值静默关闭（fail-open）
+
+- **问题**：`parseNonNegativeInt` 解析失败回退 0，`RATE_LIMIT_RPS` 与 `RATE_LIMIT_BURST`
+  同时非法（如 `2O` / `1OO`）时双双变成 0，恰好通过「必须同时为 0」的校验，
+  限流被静默关闭且只剩一条 WARN——与 `parseBool` 的「安全开关不能静默忽略」原则自相矛盾。
+- **修复**：`parseNonNegativeInt` 改为返回 `(int, error)`，三项限流配置非法即拒绝启动
+  （fail fast）。显式双 0 仍是合法的「关闭限流」并保留启动告警。
+
+### P2：文档失实、测试盲区、死字段与打包一致性
+
+- `SECURITY.md` 删除 v3.9.0 已随企业微信路线移除的「账号管控：已禁用/已退出成员被拦截」
+  失实承诺，补「敏感信息不入日志」「配置 fail fast」两条实际基线。
+- `MailInfo.Status` 死字段移除（恒为 0、无生产者、主流程不读、契约测试不校验）。
+- `handleLogin` 限制为 `GET` / `HEAD`，其余方法返回 `405` + `Allow` 头
+  （此前 POST/PUT 也会走完限流与认证链路）。405 属协议层响应，与其他内建端点一致。
+- `startupWarnings` 新增「`LISTEN_ADDR` 监听所有网卡」告警：`/metrics` 暴露构建版本与
+  commit、`/readyz` 的 `checks[].detail` 暴露上游主机名，二者均无鉴权。
+- 新增 `assembly_test.go`（10 个用例）覆盖此前 0% 的依赖装配层：`newServer` 全量装配、
+  网易目标装配、限流关闭、审计启用与降级、未注册协议拒绝、网易 `probeToken`
+  （成功/缓存命中/上游失败/ctx 取消）、`metrics.setLimiter` 淘汰计数暴露。
+- 新增 `TestLoadConfigRateLimitFailFast`（11 组非法值 + 显式双 0 + 正常值）、
+  `TestLoginMethodNotAllowed`、`TestCheckAuditWritable`、`TestStartupWarningListenAddr`。
+- `Makefile dist` 与 `release.yml` 打包内容对齐：只带 `docs/00~04`（排除被 gitignore 的
+  `docs/05`、`docs/06`），并补上此前遗漏的 `.env.tencent.example`。
+- `.gitignore` 新增 `audit/` 与 `*.jsonl`（审计日志含 uid 等身份标识，不入库）。
+
+### 验证
+
+- `gofmt -l .` 无输出、`go vet ./...`、`go build`、`go test -race ./...` 全绿；
+  覆盖率 86.4% → **88.9%**（`newServer` 0%→88.9%、`setLimiter` 0%→100%、
+  网易 `probeToken` 0%→100%、`parseNonNegativeInt` 0%→100%）。
+- `govulncheck ./...` 报 `No vulnerabilities found.`；`staticcheck ./...` 无输出。
+- 已用「临时还原修复」反向验证：限流 fail-open、审计拒绝启动、登录方法不限制三处
+  在缺陷态下对应新测试全部变红，恢复后全绿。
+- 4 个 YAML（CI / Release / Gitee 流水线 / compose）语法校验通过；`make dist` 打包范围
+  实测只含 `docs/00~04`。
+- 文档同步 `.env.example`、`docs/00`、`docs/02`、`docs/03`、`docs/04`（新增 6.4 迁移对照表）、
+  `SECURITY.md`。
+
 ## v3.9.2 — 修复 /readyz 缓存污染与属性候选回退 / PII 泄露
 
 > 两处 P0 缺陷修复，**不改架构、不新增配置、不引入依赖**，现有部署升级即可受益。

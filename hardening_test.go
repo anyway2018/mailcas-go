@@ -423,15 +423,42 @@ func TestStartupWarnings(t *testing.T) {
 		t.Error("未配置链接白名单应产生启动告警")
 	}
 
-	// 全 HTTPS + 已配置白名单 + 已启用限流时不应有任何告警
+	// 全 HTTPS + 已配置白名单 + 已启用限流 + 仅监听回环时不应有任何告警
 	safe := &Config{
 		PublicBaseURL:       "https://mailcas.example.edu.cn",
 		CASBaseURL:          "https://auth.example.edu.cn",
 		FallbackURL:         "https://mail.example.edu.cn/",
 		RateLimitRPS:        20,
 		TargetURLAllowHosts: []string{"exmail.qq.com"},
+		ListenAddr:          "127.0.0.1:8080",
 	}
 	if got := safe.startupWarnings(); len(got) != 0 {
 		t.Errorf("安全配置不应产生告警，实际: %v", got)
+	}
+}
+
+// TestStartupWarningListenAddr 验证运维端点暴露风险告警：
+// /metrics 与 /readyz 无鉴权，监听所有网卡时必须明确提示（v3.9.3 新增）。
+func TestStartupWarningListenAddr(t *testing.T) {
+	base := func(addr string) *Config {
+		return &Config{
+			PublicBaseURL:       "https://mailcas.example.edu.cn",
+			CASBaseURL:          "https://auth.example.edu.cn",
+			FallbackURL:         "https://mail.example.edu.cn/",
+			RateLimitRPS:        20,
+			TargetURLAllowHosts: []string{"exmail.qq.com"},
+			ListenAddr:          addr,
+		}
+	}
+	for _, addr := range []string{":8080", "0.0.0.0:8080", "[::]:8080", ""} {
+		warns := strings.Join(base(addr).startupWarnings(), "\n")
+		if !strings.Contains(warns, "LISTEN_ADDR") {
+			t.Errorf("ListenAddr=%q 监听所有网卡应产生告警，实际: %s", addr, warns)
+		}
+	}
+	for _, addr := range []string{"127.0.0.1:8080", "10.0.0.5:8080", "localhost:8080"} {
+		if got := base(addr).startupWarnings(); len(got) != 0 {
+			t.Errorf("ListenAddr=%q 仅监听特定地址不应告警，实际: %v", addr, got)
+		}
 	}
 }

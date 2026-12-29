@@ -32,6 +32,11 @@ type auditor struct {
 
 // newAuditor 按 AUDIT_LOG_PATH 构造审计器；路径为空时返回 nil 表示不启用。
 // 文件以追加模式打开（O_APPEND|O_CREATE），权限 0640，避免覆盖历史审计记录。
+//
+// 【v3.9.3 修正】打开失败时返回 (nil, err)，但调用方（newServer）**不再因此拒绝启动**：
+// 容器默认 read_only 且未挂载审计卷时，配了 AUDIT_LOG_PATH 就会直接起不来，
+// 而审计属可观测性能力，不应让整个登录服务不可用。改为降级为 WARN 并继续启动
+// （常规 INFO/WARN 日志仍完整记录登录结果）。
 func newAuditor(path, school string) (*auditor, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil

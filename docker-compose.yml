@@ -22,6 +22,13 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
+    # 独立审计日志卷（v3.9.3 新增）。
+    # 根文件系统只读时，AUDIT_LOG_PATH 指向的目录必须来自挂载卷，否则无法写入。
+    # 未配置 AUDIT_LOG_PATH 时该卷为空转，不产生任何文件。
+    # 宿主机目录由 ${AUDIT_LOG_DIR} 指定，需预先创建并对容器内 uid 10001 可写：
+    #   mkdir -p ./audit && chown 10001:10001 ./audit
+    volumes:
+      - ${AUDIT_LOG_DIR:-./audit}:/var/log/mailcas
     cap_drop:
       - ALL
     security_opt:

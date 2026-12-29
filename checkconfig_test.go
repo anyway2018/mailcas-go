@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +111,31 @@ func TestRunCheckConfigUsesRealFactories(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "[FAIL]") {
 		t.Errorf("输出应含失败项: %s", out.String())
+	}
+}
+
+// TestCheckAuditWritable 验证 --check-config 会探测审计日志可写性（v3.9.3 新增）。
+// 正式启动时审计不可写只降级为 WARN，因此必须在部署前就把问题暴露出来。
+func TestCheckAuditWritable(t *testing.T) {
+	// 空路径：不做任何探测，也不输出
+	var sb strings.Builder
+	checkAuditWritable("", &sb)
+	if sb.String() != "" {
+		t.Errorf("空路径不应输出: %q", sb.String())
+	}
+
+	// 可写路径：输出 [OK]
+	okPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	sb.Reset()
+	checkAuditWritable(okPath, &sb)
+	if !strings.Contains(sb.String(), "[OK]") || !strings.Contains(sb.String(), okPath) {
+		t.Errorf("可写路径应输出 [OK] 与路径: %q", sb.String())
+	}
+
+	// 不可写路径（父目录不存在）：输出 [WARN] 且含降级提示
+	sb.Reset()
+	checkAuditWritable(filepath.Join(t.TempDir(), "no-such-dir", "audit.jsonl"), &sb)
+	if !strings.Contains(sb.String(), "[WARN]") || !strings.Contains(sb.String(), "降级") {
+		t.Errorf("不可写路径应输出 [WARN] 与降级提示: %q", sb.String())
 	}
 }

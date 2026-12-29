@@ -47,7 +47,7 @@ func (r *attrResolver) Resolve(_ context.Context, identity Identity) (MailInfo, 
 			invalid = append(invalid, name)
 			continue
 		}
-		return MailInfo{Mail: mail, Status: 0}, nil
+		return MailInfo{Mail: mail}, nil
 	}
 	if len(invalid) > 0 {
 		return MailInfo{}, fmt.Errorf("认证属性 %s 不是合法邮箱地址（值不含 @，已跳过全部候选）：请检查认证中心侧邮箱属性映射", strings.Join(invalid, "/"))

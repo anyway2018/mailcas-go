@@ -3,7 +3,7 @@ name: Release
 # 打 tag 时触发，产出预编译二进制与离线部署包，发布到 GitHub Releases。
 #
 # 设计目的：学校内网常无法访问 Docker Hub / Go 模块代理，
-# `docker compose up --build` 会卡在拉取 golang:1.23-alpine。
+# `docker compose up --build` 会卡在拉取 golang:1.27-alpine3.24。
 # 提供预编译静态二进制与离线包后，内网可直接运行，无需编译环境。
 on:
   push:
@@ -49,7 +49,7 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: '1.23'
+          go-version: '1.27'
 
       - name: 解析版本号
         id: ver
@@ -84,10 +84,14 @@ jobs:
             chmod +x "dist/${NAME}/mailcas"
           fi
           # 部署所需的全部文件：配置模板、编排文件、脚本、文档
-          cp .env.example README.md CHANGELOG.md LICENSE "dist/${NAME}/"
+          # 与 Makefile 的 dist 目标保持一致（见该目标注释）。
+          cp .env.example .env.tencent.example README.md CHANGELOG.md LICENSE "dist/${NAME}/"
           cp docker-compose.yml Dockerfile "dist/${NAME}/"
           cp -r scripts "dist/${NAME}/"
-          cp -r docs "dist/${NAME}/"
+          # 只带 docs/00~04：docs/05-*、docs/06-* 是本地规划备忘（.gitignore 排除），
+          # 干净检出本就不含；显式列举可避免将来误加文件导致发布包内容漂移。
+          mkdir -p "dist/${NAME}/docs"
+          for f in docs/0[0-4]-*.md; do cp "$f" "dist/${NAME}/docs/"; done
           # deploy 目录含证书等运行时产物，仅保留模板与占位文件
           mkdir -p "dist/${NAME}/deploy/certs" "dist/${NAME}/deploy/certbot-webroot"
           cp -r deploy/nginx "dist/${NAME}/deploy/"

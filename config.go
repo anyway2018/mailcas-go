@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -120,10 +121,21 @@ func loadConfig() (*Config, error) {
 	}
 	cfg.HTTPTimeout = time.Duration(timeoutSec) * time.Second
 
-	// 限流配置：0 表示关闭该维度的限制
-	cfg.RateLimitRPS = parseNonNegativeInt("RATE_LIMIT_RPS", getEnv("RATE_LIMIT_RPS", "20"))
-	cfg.RateLimitBurst = parseNonNegativeInt("RATE_LIMIT_BURST", getEnv("RATE_LIMIT_BURST", "100"))
-	cfg.RateLimitMaxIPs = parseNonNegativeInt("RATE_LIMIT_MAX_IPS", getEnv("RATE_LIMIT_MAX_IPS", "10000"))
+	// 限流配置：0 表示关闭该维度的限制。
+	// 解析失败必须拒绝启动而非回退 0——否则 RPS 与 BURST 同时非法时会双双变成 0，
+	// 恰好通过下方「必须同时为 0」的校验，导致限流被静默关闭（fail-open）。
+	cfg.RateLimitRPS, err = parseNonNegativeInt("RATE_LIMIT_RPS", getEnv("RATE_LIMIT_RPS", "20"))
+	if err != nil {
+		return nil, err
+	}
+	cfg.RateLimitBurst, err = parseNonNegativeInt("RATE_LIMIT_BURST", getEnv("RATE_LIMIT_BURST", "100"))
+	if err != nil {
+		return nil, err
+	}
+	cfg.RateLimitMaxIPs, err = parseNonNegativeInt("RATE_LIMIT_MAX_IPS", getEnv("RATE_LIMIT_MAX_IPS", "10000"))
+	if err != nil {
+		return nil, err
+	}
 	// RPS 与 burst 需同时开启或同时关闭，避免只设一个导致语义混乱
 	if (cfg.RateLimitRPS == 0) != (cfg.RateLimitBurst == 0) {
 		return nil, fmt.Errorf("RATE_LIMIT_RPS 与 RATE_LIMIT_BURST 必须同时为 0（关闭限流）或同时为正数")
@@ -269,14 +281,18 @@ func validateHTTPURL(name, val string) error {
 	return nil
 }
 
-// parseNonNegativeInt 解析非负整数配置项，非法值返回 0（调用方据此关闭或报错）。
-// 相比在 loadConfig 中逐个 strconv.Atoi + 判错，这里统一收敛，非法时回退为 0。
-func parseNonNegativeInt(name, val string) int {
+// parseNonNegativeInt 解析非负整数配置项，非法值直接返回 error。
+//
+// 【v3.9.3 修正】旧实现非法时回退 0，与 parseBool「安全开关不能静默忽略」的原则矛盾：
+// 限流是防刷票的安全措施，一旦 RATE_LIMIT_RPS / RATE_LIMIT_BURST 因手误（如把 0 写成 O）
+// 解析失败回退 0，两者又恰好同时为 0 通过「必须同时为 0」的校验，限流就被静默关闭，
+// 运维还以为已生效。安全相关配置一律 fail fast。
+func parseNonNegativeInt(name, val string) (int, error) {
 	n, err := strconv.Atoi(strings.TrimSpace(val))
 	if err != nil || n < 0 {
-		return 0
+		return 0, fmt.Errorf("%s 必须是非负整数，实际为 %q", name, val)
 	}
-	return n
+	return n, nil
 }
 
 // parseBool 解析布尔配置项，仅接受 true/false/1/0/yes/no（大小写不敏感）。
@@ -400,6 +416,15 @@ func (c *Config) startupWarnings() []string {
 	}
 	if c.RateLimitRPS == 0 {
 		warns = append(warns, "已关闭应用层限流（RATE_LIMIT_RPS=0）：请确认已由前置 Nginx 或网络层提供等效防护")
+	}
+	// 运维端点无鉴权：/metrics 会暴露构建版本与 commit，/readyz 的 checks[].detail
+	// 会暴露上游主机名与失败原因。二者只应由内网监控采集，绝不能被外网访问。
+	// 这里在「监听所有网卡」时明确告警，避免运维在纯 HTTP 直连部署下毫无察觉。
+	if host, _, err := net.SplitHostPort(c.ListenAddr); err != nil || host == "" || host == "0.0.0.0" || host == "::" {
+		warns = append(warns, fmt.Sprintf(
+			"LISTEN_ADDR=%s 监听所有网卡：/metrics 与 /readyz 无鉴权且会暴露构建版本与上游主机名，"+
+				"请用前置 Nginx 拒绝外网访问这两个路径（项目模板已内置 location 规则），"+
+				"或把 LISTEN_ADDR 改为 127.0.0.1:8080 仅由本机代理访问", c.ListenAddr))
 	}
 	return warns
 }
