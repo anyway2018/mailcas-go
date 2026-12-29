@@ -6,13 +6,16 @@ services:
         VERSION: ${VERSION:-dev}
         COMMIT: ${COMMIT:-none}
     image: mailcas-go:latest
-    container_name: mailcas-go
+    # 容器名与宿主端口均可由 .env 覆盖，便于同机多实例分流（如网易 8080 / 腾讯 8081）。
+    # 默认值不变，单实例部署无需任何改动。
+    container_name: ${MAILCAS_CONTAINER_NAME:-mailcas-go}
     restart: unless-stopped
     # 端口映射：默认绑定 0.0.0.0:8080，外网可直接访问（兼容无 Nginx 的纯 HTTP 部署）。
+    # 同机多实例时为每个实例设置不同的 MAILCAS_HOST_PORT（容器内始终监听 8080）。
     # 启用前置 Nginx HTTPS 时，在 .env 设 MAILCAS_BIND_IP=127.0.0.1，
-    # 使 8080 仅监听回环、只由同网络的 nginx 容器通过 mailcas:8080 访问。
+    # 使端口仅监听回环、只由同网络的 nginx 容器通过服务名访问。
     ports:
-      - "${MAILCAS_BIND_IP:-0.0.0.0}:8080:8080"
+      - "${MAILCAS_BIND_IP:-0.0.0.0}:${MAILCAS_HOST_PORT:-8080}:8080"
     env_file:
       - .env
     # 安全加固：只读根文件系统 + 丢弃全部 Linux capabilities + 禁止提权
