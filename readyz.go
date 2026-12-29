@@ -11,8 +11,8 @@ import (
 
 // readyCheck 描述一次就绪探测的单项结果。
 type readyCheck struct {
-	// Name 是依赖名，取自各层实现的 Name()：认证层（cas）、来源层（wecom）、
-	// 目标层（tencent）。接入新协议/新目标后名称会随之变化，告警规则请勿硬编码。
+	// Name 是依赖名，取自各层实现的 Name()：认证层（cas）、目标层（tencent / netease）。
+	// 接入新协议/新目标后名称会随之变化，告警规则请勿硬编码。
 	Name string `json:"name"`
 	OK   bool   `json:"ok"`
 	// 失败原因（脱敏后），成功时为空。仅用于日志与排查，不含任何密钥。
@@ -23,7 +23,7 @@ type readyCheck struct {
 //
 // 为什么需要缓存：/readyz 会真实请求 CAS 与上游 token 接口。若负载均衡、K8s
 // readinessProbe、巡检脚本同时以秒级频率探测，每次都会打上游，既放大上游压力
-// （可能触发企业微信限流），又会让「探测流量」污染业务指标。
+// （可能触发上游限流），又会让「探测流量」污染业务指标。
 //
 // 为什么需要并发合并：缓存过期瞬间若同时到达 N 个探测请求，不能各自打一轮上游，
 // 否则缓存等于没有。这里用 running + waiters 实现最小化的 singleflight：
@@ -86,8 +86,7 @@ func (c *readyCache) finish(checks []readyCheck, ready bool) {
 // handleReadyz 是深度就绪探测端点（/readyz），供负载均衡、K8s readinessProbe
 // 与告警使用。与 /healthz 的「进程存活」不同，它探测上游依赖是否可用：
 //   - CAS：校验端点可达（发起轻量请求，不消耗真实 ST 票据）
-//   - 企业微信（wecom 模式）：能否获取通讯录 access_token
-//   - 企业邮：能否获取企业邮 access_token
+//   - 登录目标：能否获取目标侧凭据（如企业邮 access_token）
 //
 // 全部依赖就绪时返回 200 + JSON；任一依赖异常返回 503 + JSON（标明哪个依赖失败）。
 // 探测结果不落地为指标，避免就绪探针污染业务指标。
@@ -189,14 +188,8 @@ func (s *server) probeReady(ctx context.Context) (checks []readyCheck, ready boo
 
 // readyChecks 汇总各上游依赖的就绪状态。
 func (s *server) readyChecks(ctx context.Context) []readyCheck {
-	checks := make([]readyCheck, 0, 3)
-
+	checks := make([]readyCheck, 0, 2)
 	checks = append(checks, s.checkCASReady(ctx))
-
-	if s.cfg.MailResolver == "wecom" {
-		checks = append(checks, s.checkWecomReady(ctx))
-	}
-
 	checks = append(checks, s.checkTargetReady(ctx))
 	return checks
 }
@@ -226,19 +219,6 @@ func (s *server) checkCASReady(ctx context.Context) readyCheck {
 	resp.Body.Close()
 	// 收到任意 HTTP 响应（含 4xx/5xx）都说明端点可达，仅连接层失败才算不就绪。
 	return readyCheck{Name: name, OK: true}
-}
-
-// checkWecomReady 探测企业微信通讯录 token 获取能力。
-// 复用 accessToken（命中缓存或串行化刷新），不额外引入上游压力。
-func (s *server) checkWecomReady(ctx context.Context) readyCheck {
-	r, ok := s.resolver.(*wecomResolver)
-	if !ok {
-		return readyCheck{Name: "wecom", OK: false, Detail: "resolver 类型不符"}
-	}
-	if _, err := r.accessToken(ctx, ""); err != nil {
-		return readyCheck{Name: "wecom", OK: false, Detail: err.Error()}
-	}
-	return readyCheck{Name: "wecom", OK: true}
 }
 
 // checkTargetReady 探测登录目标侧的凭据可用性。

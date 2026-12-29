@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
 # 运行阶段：alpine 极简镜像，非 root 运行。
 FROM alpine:3.20
 
-# ca-certificates 必须安装，否则 HTTPS 调用 CAS / 企业微信 / 企业邮会报证书错误；
+# ca-certificates 必须安装，否则 HTTPS 调用 CAS / 企业邮会报证书错误；
 # tzdata 用于让日志时间显示为 Asia/Shanghai。
 RUN apk add --no-cache ca-certificates tzdata \
     && adduser -D -u 10001 mailcas

@@ -23,6 +23,7 @@ type server struct {
 	logger      *slog.Logger
 	rateLimiter *rateLimiter // /login 限流器，nil 表示未启用
 	readyCache  readyCache   // /readyz 结果缓存（TTL 由 READYZ_CACHE_SEC 决定）
+	auditor     *auditor     // 独立审计日志，nil 表示未启用
 }
 
 func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
@@ -31,11 +32,15 @@ func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	resolver, err := newMailResolver(cfg, client)
+	resolver, err := newMailResolver(cfg)
 	if err != nil {
 		return nil, err
 	}
 	target, err := newLoginTarget(cfg, client)
+	if err != nil {
+		return nil, err
+	}
+	auditor, err := newAuditor(cfg.AuditLogPath, cfg.SchoolName)
 	if err != nil {
 		return nil, err
 	}
@@ -48,6 +53,7 @@ func newServer(cfg *Config, logger *slog.Logger) (*server, error) {
 		metrics:     newMetrics(),
 		logger:      logger,
 		rateLimiter: newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.RateLimitMaxIPs),
+		auditor:     auditor,
 	}
 	srv.readyCache.ttl = cfg.ReadyCacheTTL
 	srv.metrics.setLimiter(srv.rateLimiter)
@@ -77,13 +83,17 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.metrics.incFailure(s.auth.Name())
 		s.logger.Warn("authenticate failed",
 			append(logBase, "auth", s.auth.Name(), "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
+		s.auditor.record(auditRecord{
+			Event: "authenticate_failed", Stage: "authenticate",
+			Reason: safeErr(err), ElapsedMS: time.Since(start).Milliseconds(),
+		})
 		noStoreRedirect(w, r, s.cfg.FallbackURL)
 		return
 	}
 	s.metrics.observeStage("authenticate", time.Since(start).Milliseconds())
 	uid := identity.UID
 
-	// 第二步：按配置的映射来源，把身份解析为邮箱登录账号
+	// 第二步：从 CAS 3.0 属性解析邮箱登录账号
 	stageStart := time.Now()
 	info, err := s.resolver.Resolve(ctx, identity)
 	s.metrics.observeStage("resolve", time.Since(stageStart).Milliseconds())
@@ -91,53 +101,53 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.metrics.incFailure("resolve")
 		s.logger.Warn("mail resolve failed",
 			append(logBase, "uid", uid, "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
+		s.auditor.record(auditRecord{
+			UID: uid, Event: "resolve_failed", Stage: "resolve",
+			Reason: safeErr(err), ElapsedMS: time.Since(start).Milliseconds(),
+		})
 		noStoreRedirect(w, r, s.cfg.FallbackURL)
 		return
 	}
 
-	// 第三步：账号状态校验。企业微信通讯录 status 语义：
-	//   1=已激活 2=已禁用 4=未激活 5=退出企业。
-	// 已禁用/已退出成员不允许换取一次性免密链接，直接兜底，避免给失效账号发放登录凭据。
-	// 未激活(4)与未知(0)暂不拦截：部分学校通讯录未回填 status，误拦会导致正常成员无法登录。
-	//
-	// 语义边界：status 是企业微信通讯录特有的概念，仅 wecomResolver 会返回非零值；
-	// casAttrResolver（MAIL_RESOLVER=cas）永远返回 Status=0，因此本拦截对 cas 模式
-	// 是空操作——这是有意的，cas 模式由 CAS 属性直接提供邮箱，不涉及账号启停状态。
-	if info.Status == 2 || info.Status == 5 {
-		s.metrics.incFailure("resolve")
-		s.logger.Warn("account disabled",
-			append(logBase, "uid", uid, "account_status", info.Status, "elapsed_ms", time.Since(start).Milliseconds())...)
-		noStoreRedirect(w, r, s.cfg.FallbackURL)
-		return
-	}
-
-	// 第四步：用邮箱账号向登录目标换取一次性免密登录链接
+	// 第三步：用邮箱账号向登录目标换取一次性免密登录链接
 	stageStart = time.Now()
 	loginURL, err := s.target.GetLoginURL(ctx, info.Mail)
 	s.metrics.observeStage("get_login_url", time.Since(stageStart).Milliseconds())
 	if err != nil {
 		s.metrics.incFailure("get_login_url")
 		s.logger.Warn("get_login_url failed",
-			append(logBase, "uid", uid, "account_status", info.Status, "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
+			append(logBase, "uid", uid, "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
+		s.auditor.record(auditRecord{
+			UID: uid, Event: "get_login_url_failed", Stage: "get_login_url",
+			Reason: safeErr(err), ElapsedMS: time.Since(start).Milliseconds(),
+		})
 		noStoreRedirect(w, r, s.cfg.FallbackURL)
 		return
 	}
 
-	// 第五步：校验上游返回的链接再跳转。
+	// 第四步：校验上游返回的链接再跳转。
 	// 该链接来自外部系统，一旦上游被劫持或返回异常值，直接 302 就等于把用户
 	// 送到攻击者控制的地址（开放重定向）。这里做「绝对 URL + 域名白名单」校验。
 	if err := validateLoginURL(loginURL, s.cfg.TargetURLAllowHosts); err != nil {
 		s.metrics.incFailure("get_login_url")
 		s.logger.Warn("login_url 校验失败",
 			append(logBase, "uid", uid, "err", err, "elapsed_ms", time.Since(start).Milliseconds())...)
+		s.auditor.record(auditRecord{
+			UID: uid, Event: "login_url_invalid", Stage: "validate_login_url",
+			Reason: safeErr(err), ElapsedMS: time.Since(start).Milliseconds(),
+		})
 		noStoreRedirect(w, r, s.cfg.FallbackURL)
 		return
 	}
 
-	// 第六步：302 跳转到邮箱（不记录 login_url，其含一次性凭据）
+	// 第五步：302 跳转到邮箱（不记录 login_url，其含一次性凭据）
 	s.metrics.incSuccess(time.Since(start).Milliseconds())
 	s.logger.Info("sso success",
-		append(logBase, "uid", uid, "account_status", info.Status, "elapsed_ms", time.Since(start).Milliseconds())...)
+		append(logBase, "uid", uid, "elapsed_ms", time.Since(start).Milliseconds())...)
+	s.auditor.record(auditRecord{
+		UID: uid, Event: "sso_success", Target: s.target.Name(),
+		ElapsedMS: time.Since(start).Milliseconds(),
+	})
 	noStoreRedirect(w, r, loginURL)
 }
 

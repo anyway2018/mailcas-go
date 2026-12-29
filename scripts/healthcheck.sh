@@ -44,7 +44,7 @@ if [ "$FAILED" -eq 0 ]; then
   echo "✓ /healthz -> ok"
 fi
 
-# 3. /readyz 深度就绪探测（CAS / 企业微信 / 登录目标）
+# 3. /readyz 深度就绪探测（CAS / 登录目标）
 # 只判断顶层 "ready" 字段，刻意不硬编码 checks[].name——
 # 检查项名称由各层实现的 Name() 动态决定（腾讯场景为 tencent），
 # 硬编码会在接入新认证协议/新登录目标后静默失效。

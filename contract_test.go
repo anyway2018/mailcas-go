@@ -56,10 +56,6 @@ func runMailResolverContract(t *testing.T, c mailResolverContract) {
 		if !strings.Contains(info.Mail, "@") {
 			t.Errorf("返回的邮箱必须含 @: %q", info.Mail)
 		}
-		// 不得返回「已禁用/已退出」状态——那会让主流程拦截合法用户
-		if info.Status == 2 || info.Status == 5 {
-			t.Errorf("合法身份不得返回禁用/退出状态: status=%d", info.Status)
-		}
 	})
 
 	// 条款 2：无法解析的身份必须返回 error，且不得返回半成品结果。
@@ -112,7 +108,7 @@ func runMailResolverContract(t *testing.T, c mailResolverContract) {
 			if err != nil {
 				t.Fatalf("第 %d 次解析失败: %v", i+2, err)
 			}
-			if got.Mail != first.Mail || got.Status != first.Status {
+			if got.Mail != first.Mail {
 				t.Errorf("第 %d 次结果漂移: got=%+v want=%+v", i+2, got, first)
 			}
 		}
@@ -135,38 +131,6 @@ func runMailResolverContract(t *testing.T, c mailResolverContract) {
 				}
 			}
 		}
-	})
-}
-
-// TestMailResolverContract_Wecom 对 wecomResolver 执行契约检查。
-func TestMailResolverContract_Wecom(t *testing.T) {
-	apiBase := newWecomTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/cgi-bin/gettoken":
-			_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK","expires_in":7200}`))
-		case "/cgi-bin/user/get":
-			if r.URL.Query().Get("userid") == "24548" {
-				_, _ = w.Write([]byte(`{"errcode":0,"userid":"24548","biz_mail":"shi@example.edu.cn","status":1}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"errcode":60111,"errmsg":"userid not found"}`))
-		}
-	})
-
-	cfg := testWecomConfig()
-	runMailResolverContract(t, mailResolverContract{
-		name: "wecomResolver",
-		newResolver: func(t *testing.T) MailResolver {
-			return &wecomResolver{
-				client: newHTTPClient(5 * time.Second), cfg: cfg, cache: &tokenCache{},
-				apiBase: apiBase, userIDTpl: "{uid}", mailField: "biz_mail",
-			}
-		},
-		valid:    Identity{UID: "24548"},
-		wantMail: "shi@example.edu.cn",
-		unknown:  Identity{UID: "99999"},
-		ioBound:  true,
-		secrets:  []string{cfg.WecomSecret, cfg.WecomCorpID},
 	})
 }
 

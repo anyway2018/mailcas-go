@@ -64,8 +64,8 @@ groups:
           summary: "邮箱映射失败激增（{{ $labels.school }}）"
           description: >-
             近 5 分钟映射失败速率 {{ $value | printf "%.2f" }} 次/秒。
-            可能为企业微信通讯录权限/可信 IP 白名单/工号模板问题，
-            也可能是成员被禁用（属预期拦截，需结合日志 account disabled 判断）。
+            多为 CAS 3.0 属性端点未释放邮箱属性或 CAS_MAIL_ATTRIBUTE 配置不匹配，
+            请核对 CAS_VALIDATE_PATH 与 CAS 侧属性释放配置，并结合日志 mail resolve failed 排查。
 
       - alert: MailcasGetLoginURLFailureSpike
         expr: rate(mailcas_sso_failure_total{stage="get_login_url"}[5m]) > 0.5
@@ -121,7 +121,7 @@ groups:
           summary: "单点登录 P99 耗时过高（{{ $labels.school }}）"
           description: >-
             P99 耗时 {{ $value | printf "%.0f" }} 毫秒（阈值 3000）。
-            上游（CAS / 企业微信 / 企业邮）响应变慢，建议结合分环节指标
+            上游（CAS / 企业邮）响应变慢，建议结合分环节指标
             mailcas_sso_stage_duration_ms 定位慢在哪一环。
 
       # 分环节耗时（v3.7.0 新增）：直接指出慢在认证、映射还是换取登录链接。
@@ -134,7 +134,7 @@ groups:
           summary: "单点登录环节 {{ $labels.stage }} P99 耗时过高（{{ $labels.school }}）"
           description: >-
             环节 {{ $labels.stage }} 的 P99 耗时 {{ $value | printf "%.0f" }} 毫秒（阈值 2000）。
-            authenticate → CAS 校验；resolve → 企业微信通讯录查询；
+            authenticate → CAS 校验；resolve → CAS 属性解析（纯内存，通常极快）；
             get_login_url → 企业邮换取一次性链接。
 
       # ---------- 登录链接安全（v3.7.0 说明） ----------

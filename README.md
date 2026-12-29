@@ -6,21 +6,22 @@
 
 配置驱动的 **CAS → 企业邮（腾讯企业邮 / 网易企业邮箱）** 单点登录网关（Go 标准库实现）。
 
-> 用户点击单点链接 → 校验学校 CAS 票据拿到身份 → 按配置解析邮箱账号（查企业微信通讯录 `biz_mail`，或直接从 CAS 3.0 属性取「电子邮箱」）→ 按 `MAIL_TARGET` 换取腾讯企业邮或网易企业邮箱的一次性免密链接 → 302 跳转进邮箱。
+> 用户点击单点链接 → 校验学校 CAS 票据拿到身份与 CAS 3.0 属性 → 从属性中取「电子邮箱」账号 → 按 `MAIL_TARGET` 换取腾讯企业邮或网易企业邮箱的一次性免密链接 → 302 跳转进邮箱。
 
-**适用场景**：任何使用 CAS 统一身份认证、并使用腾讯企业邮或网易企业邮箱的学校。无论是否部署了企业微信，均可通过 `MAIL_RESOLVER` 切换映射来源；目标邮箱平台通过 `MAIL_TARGET` 切换。每所学校下载本项目后，在**自己的一台服务器**上用 `docker compose` 独立部署一个实例，只需改 `.env`、不需要改代码。
+**适用场景**：任何使用 CAS 统一身份认证、并使用腾讯企业邮或网易企业邮箱的学校。邮箱账号统一由 CAS 3.0 属性提供（`CAS_MAIL_ATTRIBUTE`），无需企业微信通讯录或任何外部目录凭据；目标邮箱平台通过 `MAIL_TARGET` 切换。每所学校下载本项目后，在**自己的一台服务器**上用 `docker compose` 独立部署一个实例，只需改 `.env`、不需要改代码。
 
 ## 核心特性
 
 - **零代码接入**：全部学校差异（CAS 地址与路径、回调路由、身份→邮箱映射、兜底地址、超时）都通过环境变量配置，代码不含任何学校专属默认值。
 - **三层可插拔架构**：认证层 `Authenticator` / 来源层 `MailResolver` / 目标层 `LoginTarget` 各有接口与工厂，接入新认证协议、新邮箱来源、新登录目标均无需改动主流程；配套契约测试让第三方实现可自证合规。
-- **两种邮箱映射来源**：`MAIL_RESOLVER=cas`（**推荐**）直接从 CAS 3.0 属性端点取「电子邮箱」，无需任何 `WXWORK_*` 密钥，适配新建企业微信应用及无企业微信场景；`MAIL_RESOLVER=wecom` 按工号查企业微信通讯录 `biz_mail`，**仅适用于 2022-06-20 前创建的存量自建应用**（新建应用 `user/get` 已不再返回 `biz_mail` 等敏感字段，无法服务端静默读取）。
-- **两种登录目标**：`MAIL_TARGET=tencent`（腾讯企业邮 `get_login_url`）/ `MAIL_TARGET=netease`（网易企业邮箱三步换签名 `ssoAuthToken` + `ssoSign` + 拼一次性 URL，邮箱拆分与动态 `endpoint` 自动处理）。无论目标是谁，企业邮箱账号统一取 `biz_mail`。
+- **CAS 属性直取邮箱**：来源层固定从 CAS 3.0 属性端点（`CAS_VALIDATE_PATH`）取「电子邮箱」，无需企业微信通讯录或任何外部目录凭据；属性名可由 `CAS_MAIL_ATTRIBUTE` 配置。
+- **两种登录目标**：`MAIL_TARGET=tencent`（腾讯企业邮 `get_login_url`）/ `MAIL_TARGET=netease`（网易企业邮箱三步换签名 `ssoAuthToken` + `ssoSign` + 拼一次性 URL，邮箱拆分与动态 `endpoint` 自动处理）。无论目标是谁，邮箱账号均来自 CAS 属性。
 - **纯标准库**：`go.mod` 无任何第三方依赖，单二进制 + 单容器，适合学校内网离线编译与部署。
 - **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token（启动时主动预热一次，避免首个请求冷启动）。
 - **离线部署**：打 tag 自动发布多平台预编译二进制与离线部署包（含 arm64，适配国产化服务器），内网无需编译环境即可运行。
 - **安全基线**：只读根文件系统、非 root 运行、丢弃全部 capabilities、TLS 证书校验、结构化脱敏日志（日志中的客户端 IP 亦脱敏）、`Cache-Control: no-store` 防重放、`/login` 按 IP 令牌桶限流防刷票（默认不信任可伪造的 `X-Forwarded-For`，桶表满时 LRU 淘汰而非拒绝新 IP）、登录链接域名白名单防开放重定向、CAS XML 解析 fuzz 测试、GitHub Action 固定 SHA、容器镜像固定版本。
-- **可观测性**：`/healthz` 存活探活、`/readyz` 深度就绪探测（CAS / 企业微信 / 企业邮，带结果缓存与并发合并）、`/metrics` Prometheus 指标（整链路与**分环节**耗时 histogram、限流器淘汰计数）、构建版本注入。
+- **可观测性**：`/healthz` 存活探活、`/readyz` 深度就绪探测（CAS / 登录目标，带结果缓存与并发合并）、`/metrics` Prometheus 指标（整链路与**分环节**耗时 histogram、限流器淘汰计数）、构建版本注入、可选独立审计日志（`AUDIT_LOG_PATH`，JSON Lines 追加写、严格脱敏）。
+- **部署前自检**：`--check-config` / `make check-config` 在不起服务的情况下校验配置并试连上游，提前暴露 `.env` 与凭据错误。
 - **一键 HTTPS**：可选 `tls` profile 内置 Nginx + Certbot 容器，自动申请与续期 Let's Encrypt 证书、80 跳 443、`/metrics` 与 `/readyz` 不对外暴露，无需宿主机 cron 或挂载 `docker.sock`。
 - **工程规范**：单元测试（含接口契约测试与 fuzz 测试）、`go vet`、`make check-env`、GitHub Actions CI + Release、Gitee Go CI。
 
@@ -33,6 +34,7 @@
 cp .env.example .env
 vim .env && chmod 600 .env
 make check-env            # 校验必填项已填、无「请填写」占位符
+make check-config         # 不起服务校验配置并试连 CAS / 目标邮箱上游（可选但推荐）
 
 # 2. 一键构建并启动
 docker compose up -d --build
@@ -55,14 +57,11 @@ curl http://127.0.0.1:8080/metrics   # 查看指标与 mailcas_build_info
   └─ 带 ticket=ST-xxx（CAS 登录完成后回调）
         │
         ├─ 1. 校验 CAS 票据，取得身份标识（UID）与 CAS 3.0 属性
-        ├─ 2. 按 MAIL_RESOLVER 解析邮箱账号：
-        │       wecom = 用 UID 查企业微信通讯录 biz_mail（仅存量自建应用）
-        │       cas   = 直接从 CAS 属性取 email（推荐：新建应用 / 无企业微信场景）
-        ├─ 3. 校验账号状态（wecom 模式已禁用/已退出成员直接兜底拦截）
-        ├─ 4. 按 MAIL_TARGET 换取一次性免密登录链接：
+        ├─ 2. 从 CAS 属性取邮箱账号（按 CAS_MAIL_ATTRIBUTE 优先级）
+        ├─ 3. 按 MAIL_TARGET 换取一次性免密登录链接：
         │       tencent = 企业邮 get_login_url（约 300 秒有效）
         │       netease = ssoAuthToken -> ssoSign -> 拼 {endpoint}?sso_token=...
-        └─ 5. 302 跳转进入企业邮
+        └─ 4. 302 跳转进入企业邮
 ```
 
 任一环节失败，都 302 到 `FALLBACK_URL`，用户不会看到 500 错误页。
@@ -77,16 +76,17 @@ mailcas-go/
 ├── auth.go               # Authenticator 接口与认证协议工厂（可插拔）
 ├── resolver.go           # MailResolver 接口与映射来源工厂（可插拔）
 ├── target.go             # LoginTarget 接口与登录目标工厂（可插拔）
-├── wecom.go              # wecomResolver：企业微信通讯录 gettoken + user/get
-├── cas_resolver.go       # casAttrResolver：直接从 CAS 3.0 属性取邮箱（无企业微信）
+├── cas_resolver.go       # casAttrResolver：直接从 CAS 3.0 属性取邮箱
 ├── cas.go                # CAS 2.0/3.0 ST 票据校验（XML，含 attributes 解析）
 ├── exmail.go             # 腾讯企业邮：gettoken + get_login_url（实现 LoginTarget）
 ├── netease_exmail.go     # 网易企业邮箱：ssoAuthToken + ssoSign + 拼一次性 URL（实现 LoginTarget / targetProber）
 ├── httpclient.go         # 带超时与 TLS 校验的 HTTP 客户端（getJSON / postJSON）
 ├── token.go              # 并发安全的 token 缓存
 ├── handler.go            # /login 主流程编排 + /healthz
-├── readyz.go             # /readyz 深度就绪探测（CAS / 企业微信 / 企业邮）+ 结果缓存
+├── readyz.go             # /readyz 深度就绪探测（CAS / 登录目标）+ 结果缓存
 ├── warmup.go             # 启动时预热 token 缓存，消除首个请求冷启动
+├── audit.go              # 独立审计日志（JSON Lines 追加写，严格脱敏）
+├── checkconfig.go        # --check-config 部署前自检（校验配置 + 试连上游）
 ├── ratelimit.go          # /login 按 IP 令牌桶限流中间件（信任模型 / LRU 淘汰 / IP 脱敏）
 ├── metrics.go            # /metrics Prometheus 指标（整链路 + 分环节耗时）
 ├── contract_test.go      # MailResolver / LoginTarget 契约测试
@@ -132,7 +132,7 @@ mailcas-go/
 ## 安全提示
 
 - `.env` 含明文密钥，**不要提交到 Git**，权限设为 `600`。
-- 上线前轮换从旧服务器拷贝出的全部密钥（企业微信自建应用 secret、腾讯企业邮 login_secret、网易 `NETEASE_AUTH_CODE`）。
+- 上线前轮换从旧服务器拷贝出的全部密钥（腾讯企业邮 `EXMAIL_LOGIN_SECRET`、网易 `NETEASE_AUTH_CODE`）。
 - CAS 的 `service` URL（即 `PUBLIC_BASE_URL + LOGIN_PATH`）需在 CAS 服务端登记为可信；`CAS_BASE_URL`、`CAS_LOGIN_PATH`、`CAS_VALIDATE_PATH` 务必与本校 CAS 实际部署一致。
 - `/metrics` 与 `/readyz` 建议用 Nginx 拒绝外网访问，仅对内网监控开放（`/readyz` 每次探测都会真实请求上游）。
 - 建议配置 `TARGET_URL_ALLOW_HOSTS`（登录链接域名白名单），防止上游被劫持时发生开放重定向。

@@ -21,20 +21,13 @@ type Config struct {
 
 	CASBaseURL      string // CAS 认证中心基址，如 https://auth.example.edu.cn
 	CASLoginPath    string // CAS 登录路径，如 "/login" 或 "/cas/login"
-	CASValidatePath string // CAS 票据校验路径，如 "/serviceValidate" 或 "/cas/serviceValidate"
-
-	MailResolver string // 身份->邮箱映射来源，支持 "wecom"（企业微信通讯录）与 "cas"（CAS 属性直取）
+	CASValidatePath string // CAS 3.0 属性校验路径，如 "/p3/serviceValidate" 或 "/cas/<org>/<app>/p3/serviceValidate"
 
 	MailTarget string // 登录目标，支持 "tencent"（腾讯企业邮）与 "netease"（网易企业邮箱）
 
 	AuthProvider string // 身份认证协议，支持 "cas"；预留 oidc / saml
 
-	CASMailAttributes []string // cas 模式下候选邮箱属性名，按优先级尝试（大小写不敏感）
-
-	WecomCorpID         string // 企业微信 corpid（仅 wecom 模式需要）
-	WecomSecret         string // 企业微信 secret（仅 wecom 模式需要，建议用「自建应用」secret）
-	WecomUserIDTemplate string // 工号到企业微信 userid 的模板，'{uid}' 代表 CAS 工号
-	WecomMailField      string // 从通讯录成员取哪个邮箱字段：biz_mail / email
+	CASMailAttributes []string // 候选邮箱属性名，按优先级尝试（大小写不敏感）
 
 	ExmailCorpID string // 腾讯企业邮 corpid（仅 MAIL_TARGET=tencent 需要）
 	ExmailSecret string // 企业邮 login_secret（用于 get_login_url，仅 MAIL_TARGET=tencent 需要）
@@ -48,6 +41,11 @@ type Config struct {
 	HTTPTimeout    time.Duration // 单次上游 HTTP 请求超时
 	TokenCacheSkew time.Duration // token 提前过期时间，避免临界失效
 	LogLevel       string        // debug / info / warn / error
+
+	// AuditLogPath 是独立审计日志的文件路径（JSON Lines 追加写）。
+	// 为空时不启用独立审计，仅保留常规 INFO 日志；设置后每次登录结果都会追加一条
+	// 结构化审计记录（含脱敏身份与结果，不含任何密钥/票据/一次性登录链接）。
+	AuditLogPath string
 
 	RateLimitRPS    int // /login 每 IP 限流平均速率（令牌/秒），0 表示不限流
 	RateLimitBurst  int // /login 每 IP 限流桶容量（允许的突发量）
@@ -83,29 +81,25 @@ func (c *Config) casLoginRedirect() string {
 // 任何必填项缺失或非法值都会返回错误，调用方据此 fail fast 拒绝启动。
 func loadConfig() (*Config, error) {
 	cfg := &Config{
-		SchoolName:          getEnv("SCHOOL_NAME", ""),
-		ListenAddr:          getEnv("LISTEN_ADDR", ":8080"),
-		PublicBaseURL:       strings.TrimRight(getEnv("PUBLIC_BASE_URL", ""), "/"),
-		LoginPath:           normalizePath(getEnv("LOGIN_PATH", "/login")),
-		CASBaseURL:          strings.TrimRight(getEnv("CAS_BASE_URL", ""), "/"),
-		CASLoginPath:        normalizePath(getEnv("CAS_LOGIN_PATH", "/login")),
-		CASValidatePath:     normalizePath(getEnv("CAS_VALIDATE_PATH", "/serviceValidate")),
-		MailResolver:        strings.ToLower(getEnv("MAIL_RESOLVER", "wecom")),
-		MailTarget:          strings.ToLower(getEnv("MAIL_TARGET", "tencent")),
-		AuthProvider:        strings.ToLower(getEnv("AUTH_PROVIDER", "cas")),
-		CASMailAttributes:   parseAttrList(getEnv("CAS_MAIL_ATTRIBUTE", "email,mail")),
-		WecomCorpID:         getEnv("WXWORK_CORPID", ""),
-		WecomSecret:         getEnv("WXWORK_CONTACT_SECRET", ""),
-		WecomUserIDTemplate: getEnv("WXWORK_USERID_TEMPLATE", "{uid}"),
-		WecomMailField:      strings.ToLower(getEnv("WXWORK_MAIL_FIELD", "biz_mail")),
-		ExmailCorpID:        getEnv("EXMAIL_CORPID", ""),
-		ExmailSecret:        getEnv("EXMAIL_LOGIN_SECRET", ""),
-		NeteaseAppID:        getEnv("NETEASE_APP_ID", ""),
-		NeteaseAuthCode:     getEnv("NETEASE_AUTH_CODE", ""),
-		NeteaseOrgOpenID:    getEnv("NETEASE_ORG_OPEN_ID", ""),
-		NeteaseAPIBase:      strings.TrimRight(getEnv("NETEASE_API_BASE", ""), "/"),
-		FallbackURL:         getEnv("FALLBACK_URL", ""),
-		LogLevel:            strings.ToLower(getEnv("LOG_LEVEL", "info")),
+		SchoolName:        getEnv("SCHOOL_NAME", ""),
+		ListenAddr:        getEnv("LISTEN_ADDR", ":8080"),
+		PublicBaseURL:     strings.TrimRight(getEnv("PUBLIC_BASE_URL", ""), "/"),
+		LoginPath:         normalizePath(getEnv("LOGIN_PATH", "/login")),
+		CASBaseURL:        strings.TrimRight(getEnv("CAS_BASE_URL", ""), "/"),
+		CASLoginPath:      normalizePath(getEnv("CAS_LOGIN_PATH", "/login")),
+		CASValidatePath:   normalizePath(getEnv("CAS_VALIDATE_PATH", "/p3/serviceValidate")),
+		MailTarget:        strings.ToLower(getEnv("MAIL_TARGET", "tencent")),
+		AuthProvider:      strings.ToLower(getEnv("AUTH_PROVIDER", "cas")),
+		CASMailAttributes: parseAttrList(getEnv("CAS_MAIL_ATTRIBUTE", "email,mail")),
+		ExmailCorpID:      getEnv("EXMAIL_CORPID", ""),
+		ExmailSecret:      getEnv("EXMAIL_LOGIN_SECRET", ""),
+		NeteaseAppID:      getEnv("NETEASE_APP_ID", ""),
+		NeteaseAuthCode:   getEnv("NETEASE_AUTH_CODE", ""),
+		NeteaseOrgOpenID:  getEnv("NETEASE_ORG_OPEN_ID", ""),
+		NeteaseAPIBase:    strings.TrimRight(getEnv("NETEASE_API_BASE", ""), "/"),
+		FallbackURL:       getEnv("FALLBACK_URL", ""),
+		LogLevel:          strings.ToLower(getEnv("LOG_LEVEL", "info")),
+		AuditLogPath:      getEnv("AUDIT_LOG_PATH", ""),
 	}
 
 	// 数值项解析
@@ -168,18 +162,13 @@ func loadConfig() (*Config, error) {
 	}
 
 	// 必填项校验：缺失则启动失败（fail fast），避免带着空密钥或误连默认学校上线。
-	// 凭据按「映射来源」与「登录目标」分支要求：
-	//   - 企业微信密钥仅在 MAIL_RESOLVER=wecom 时必填；cas 模式由 CAS 属性直接提供邮箱；
+	// 邮箱账号由 CAS 3.0 属性直接提供；凭据按「登录目标」分支要求：
 	//   - 腾讯企业邮密钥仅在 MAIL_TARGET=tencent 时必填；
 	//   - 网易开放平台三件套仅在 MAIL_TARGET=netease 时必填。
 	required := map[string]string{
 		"PUBLIC_BASE_URL": cfg.PublicBaseURL,
 		"CAS_BASE_URL":    cfg.CASBaseURL,
 		"FALLBACK_URL":    cfg.FallbackURL,
-	}
-	if cfg.MailResolver == "wecom" {
-		required["WXWORK_CORPID"] = cfg.WecomCorpID
-		required["WXWORK_CONTACT_SECRET"] = cfg.WecomSecret
 	}
 	switch cfg.MailTarget {
 	case "tencent":
@@ -218,7 +207,7 @@ func loadConfig() (*Config, error) {
 	for name, val := range map[string]string{
 		"LOGIN_PATH":        getEnv("LOGIN_PATH", "/login"),
 		"CAS_LOGIN_PATH":    getEnv("CAS_LOGIN_PATH", "/login"),
-		"CAS_VALIDATE_PATH": getEnv("CAS_VALIDATE_PATH", "/serviceValidate"),
+		"CAS_VALIDATE_PATH": getEnv("CAS_VALIDATE_PATH", "/p3/serviceValidate"),
 	} {
 		if !strings.HasPrefix(val, "/") {
 			return nil, fmt.Errorf("%s 必须以 / 开头", name)
@@ -230,21 +219,9 @@ func loadConfig() (*Config, error) {
 		return nil, fmt.Errorf("LOGIN_PATH 不能为内建端点 %s", cfg.LoginPath)
 	}
 
-	// 映射来源与字段白名单校验
-	switch cfg.MailResolver {
-	case "wecom":
-		if cfg.WecomMailField != "biz_mail" && cfg.WecomMailField != "email" {
-			return nil, fmt.Errorf("不支持的 WXWORK_MAIL_FIELD=%q，仅支持 biz_mail / email", cfg.WecomMailField)
-		}
-		if !strings.Contains(cfg.WecomUserIDTemplate, "{uid}") {
-			return nil, fmt.Errorf("WXWORK_USERID_TEMPLATE 必须包含占位符 {uid}")
-		}
-	case "cas":
-		if len(cfg.CASMailAttributes) == 0 {
-			return nil, fmt.Errorf("CAS_MAIL_ATTRIBUTE 不能为空，请指定 CAS 中承载邮箱的属性名（如 email）")
-		}
-	default:
-		return nil, fmt.Errorf("不支持的 MAIL_RESOLVER=%q，仅支持 wecom / cas", cfg.MailResolver)
+	// 邮箱属性名校验：来源层固定从 CAS 3.0 属性直取
+	if len(cfg.CASMailAttributes) == 0 {
+		return nil, fmt.Errorf("CAS_MAIL_ATTRIBUTE 不能为空，请指定 CAS 中承载邮箱的属性名（如 email）")
 	}
 	if !isValidLogLevel(cfg.LogLevel) {
 		return nil, fmt.Errorf("不支持的 LOG_LEVEL=%q", cfg.LogLevel)
@@ -346,7 +323,7 @@ func (c *Config) summary() []any {
 		"auth_provider", c.AuthProvider,
 		"cas_login", c.CASBaseURL + c.CASLoginPath,
 		"cas_validate", c.CASBaseURL + c.CASValidatePath,
-		"resolver", c.MailResolver,
+		"cas_mail_attribute", strings.Join(c.CASMailAttributes, ","),
 		"mail_target", c.MailTarget,
 		"fallback_url", c.FallbackURL,
 		"http_timeout", c.HTTPTimeout.String(),
@@ -362,6 +339,9 @@ func (c *Config) summary() []any {
 		"trust_proxy", c.TrustProxy,
 		"readyz_cache", c.ReadyCacheTTL.String(),
 	)
+	if c.AuditLogPath != "" {
+		fields = append(fields, "audit_log", c.AuditLogPath)
+	}
 	if len(c.TargetURLAllowHosts) > 0 {
 		fields = append(fields, "target_url_allow_hosts", strings.Join(c.TargetURLAllowHosts, ","))
 	}
@@ -377,15 +357,6 @@ func (c *Config) summary() []any {
 		}
 	default: // tencent 或空（兜底）
 		fields = append(fields, "exmail_corpid", maskID(c.ExmailCorpID))
-	}
-	if c.MailResolver == "cas" {
-		fields = append(fields, "cas_mail_attribute", strings.Join(c.CASMailAttributes, ","))
-	} else {
-		fields = append(fields,
-			"userid_template", c.WecomUserIDTemplate,
-			"mail_field", c.WecomMailField,
-			"wxwork_corpid", maskID(c.WecomCorpID),
-		)
 	}
 	return fields
 }

@@ -28,6 +28,15 @@ func main() {
 	}
 
 	logger := newLogger(cfg.LogLevel)
+
+	// --check-config：只校验配置并试连上游，不起服务、不写审计文件。
+	// 配置合法且上游就绪退出 0，否则退出 1，便于部署前自检与 CI 校验。
+	if len(os.Args) > 1 && os.Args[1] == "--check-config" {
+		if !runCheckConfig(cfg, logger, os.Stdout) {
+			os.Exit(1)
+		}
+		return
+	}
 	srv, err := newServer(cfg, logger)
 	if err != nil {
 		logger.Error("初始化失败", "err", err)
@@ -123,6 +132,9 @@ func main() {
 	}
 	if srv.rateLimiter != nil {
 		srv.rateLimiter.stop()
+	}
+	if err := srv.auditor.close(); err != nil {
+		logger.Error("关闭审计日志失败", "err", err)
 	}
 	logger.Info("mailcas-go 已停止")
 }

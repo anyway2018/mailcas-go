@@ -13,17 +13,19 @@
 ① 认证层 Authentication   ② 来源层 Source       ③ 目标层 Target
 ┌─────────────────┐      ┌────────────────┐    ┌────────────────┐
 │ Authenticator    │ ─uid─▶│ MailResolver    │ ─mail▶│ LoginTarget     │
-│ cas（已实现）     │      │ wecom / cas     │    │ tencent         │
+│ cas（已实现）     │      │ cas 属性（固定） │    │ tencent / netease│
 └─────────────────┘      └────────────────┘    └────────────────┘
 ```
 
-三层各有接口、工厂与配置项，新增实现**不需要改动 `handler.go` 主流程**：
+三层各有接口与工厂，认证层与目标层通过配置项切换，新增实现**不需要改动 `handler.go` 主流程**：
 
 | 层 | 接口 | 配置项 | 契约测试 |
 | --- | --- | --- | --- |
 | 认证层 | `Authenticator` | `AUTH_PROVIDER` | — |
-| 来源层 | `MailResolver` | `MAIL_RESOLVER` | `runMailResolverContract` |
+| 来源层 | `MailResolver` | 固定 CAS 属性直取（`CAS_MAIL_ATTRIBUTE`） | `runMailResolverContract` |
 | 目标层 | `LoginTarget` | `MAIL_TARGET` | `runLoginTargetContract` |
+
+> **v3.9.0 起来源层固定为 CAS 3.0 属性直取**：企业微信通讯录路线已彻底移除（敏感字段 `biz_mail` 在新老应用均不可服务端静默读取，实测不可行）。`MailResolver` 接口与契约测试保留，便于未来扩展 LDAP/AD 等来源；届时需重新引入来源层选择配置与工厂分支。
 
 新增实现的步骤：实现接口 → 注册工厂 → 放宽 `config.go` 白名单 → 跑契约测试。
 详见 `docs/01-开发指南.md`「三层扩展点速查」。
@@ -42,15 +44,18 @@
 
 ### 可观测性
 
-- [x] `/healthz` 存活探活 + `/readyz` 深度就绪探测（认证 / 来源 / 目标三类上游）
+- [x] `/healthz` 存活探活 + `/readyz` 深度就绪探测（认证 / 目标两类上游）
 - [x] `/metrics` Prometheus 指标，含耗时 histogram（可看 P50/P90/P99）
 - [x] 构建版本注入（`mailcas_build_info`）、JSON 结构化日志、优雅退出
+- [x] 独立审计日志（`AUDIT_LOG_PATH`，JSON Lines 追加写、严格脱敏，v3.9.0）
+- [x] 部署前自检 CLI（`--check-config` / `make check-config`，不起服务校验配置并试连上游，v3.9.0）
 
 ### 架构
 
 - [x] `Identity` 中立化：来源层不再依赖 CAS 协议类型
 - [x] 抽象 `Authenticator` / `LoginTarget` 接口，补齐三层扩展点
 - [x] 接口契约测试，第三方实现可自证合规
+- [x] 来源层固定 CAS 3.0 属性直取邮箱，彻底移除企业微信通讯录路线（v3.9.0）
 - [x] 目标层实现网易企业邮箱（`neteaseExmailClient`，`MAIL_TARGET=netease`，见下方 P1）
 
 ### 交付
@@ -63,7 +68,7 @@
 
 ## 三、规划中（按优先级）
 
-### P1：目标层扩展 — 网易企业邮箱 ✅ 已实现（v3.8.0，待真实凭据联调）
+### P1：目标层扩展 — 网易企业邮箱 ✅ 已实现并完成联调（v3.8.0 / v3.8.1）
 
 已新增 `netease_exmail.go`（`neteaseExmailClient`），配置 `MAIL_TARGET=netease` 即可启用。
 机制为「换签名 + 拼 URL」三步（依据《网易企业邮箱对外开放平台技术白皮书 V1.17》）：
@@ -83,22 +88,19 @@
   主流程仍做 `TARGET_URL_ALLOW_HOSTS` 白名单校验。
 - **命名**：`neteaseExmailClient`、配置 `NETEASE_*`，用网易官方英文名 NetEase，
   不使用拼音 `wangyi`。
-- **字段映射（已实测确认）**：企业微信通讯录的 `biz_mail` 字段存放**企业邮箱账号，
-  腾讯企业邮与外部网易企业邮箱都写在这里**；`email` 字段只是成员自填的个人邮箱，
-  与企业邮箱单点登录无关。因此网易场景仍用默认 `WXWORK_MAIL_FIELD=biz_mail`，无需切换。
+- **邮箱来源**：由 CAS 3.0 属性直接释放（`CAS_MAIL_ATTRIBUTE`），腾讯与网易两套目标层共用同一来源层。
 - **可观测性**：实现 `targetProber`，`/readyz` 与启动预热自动探测 `ssoAuthToken`（探测项 `netease`）。
 
-联调前置条件（需向网易侧确认，代码已就绪）：
+联调结论（真实环境已验证通过）：
 
-- `NETEASE_APP_ID` / `NETEASE_ORG_OPEN_ID` / `NETEASE_AUTH_CODE` 三件套（需开通对外开放平台/集成接口）
-- 出口 IP 是否需报备白名单
-- `ssoAuthTokenExpiredTime` 的实际单位（代码已兼容毫秒/秒时间戳与相对秒数）
-- `ssoSign` 实际返回的 `endpoint` 域名（填入 `TARGET_URL_ALLOW_HOSTS`）
+- `NETEASE_APP_ID` / `NETEASE_ORG_OPEN_ID` / `NETEASE_AUTH_CODE` 三件套就绪即可启用；
+- `ssoAuthTokenExpiredTime` 以 JSON 字符串返回，v3.8.1 已用 `flexibleInt64` 兼容；
+- `ssoSign` 返回的 `endpoint` 域名填入 `TARGET_URL_ALLOW_HOSTS`；
 - 详见 `docs/00-配置参考.md`「网易企业邮箱接入」。
 
 ### P2：来源层扩展 — LDAP / AD
 
-**状态**：接口已就绪，实现成本低。
+**状态**：`MailResolver` 接口已就绪，但 v3.9.0 起来源层固定为 CAS 属性直取，接入 LDAP 需同时恢复来源层选择能力（重新引入配置项与工厂分支）。
 
 高校与企业常用 OpenLDAP / 微软 AD 作目录服务。加一个 `ldapResolver` 即可接入。
 
@@ -123,9 +125,9 @@
 
 ### P4：运维与规模化
 
-- [ ] 审计日志：当前成功登录仅记 INFO 日志，若有合规要求可增加独立审计输出
+- [x] 审计日志：`AUDIT_LOG_PATH` 独立 JSON Lines 输出、严格脱敏（v3.9.0）
+- [x] 配置校验 CLI：`mailcas-go --check-config` / `make check-config` 在不起服务的情况下校验配置并试连上游（v3.9.0）
 - [ ] OpenTelemetry 追踪：跨上游调用的 trace，便于定位「慢在哪一环」
-- [ ] 配置校验 CLI：`mailcas-go --check-config` 在不起服务的情况下校验配置并试连上游
 - [ ] K8s manifest / Helm chart：服务多校时降低批量部署成本
 
 ---
@@ -139,6 +141,7 @@
 - **Go plugin / WASM 动态插件**：破坏单二进制与离线部署优势，编译期注册（当前做法）已足够。
 - **用 LDAP 替代 CAS 做认证**：LDAP 做认证涉及密码托管与传输安全，复杂度远高于现有 CAS 方案。
 - **数据库 / Redis 依赖**：会破坏无状态与零依赖特征；当前内存缓存对单实例部署已足够。
+- **企业微信通讯录作为邮箱来源**：2022-06-20 起新建自建应用 / 代开发应用调用 `user/get` 不再返回 `biz_mail` 等敏感字段，且获取敏感字段须成员本人 OAuth2 `snsapi_privateinfo` 手工授权，与服务侧按工号静默换邮箱模型冲突；实测新老应用均不可用，v3.9.0 已彻底移除，邮箱统一由 CAS 3.0 属性提供。
 
 ---
 

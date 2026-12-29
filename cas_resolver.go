@@ -7,8 +7,7 @@ import (
 )
 
 // casAttrResolver 直接从 CAS 3.0 校验响应携带的用户属性中取邮箱登录账号。
-// 适用于没有部署企业微信、由统一认证中心（CAS）直接提供「电子邮箱」属性的老版本腾讯企业邮场景：
-// 无需 WXWORK_CORPID / WXWORK_CONTACT_SECRET，也无需按工号查询企业微信通讯录。
+// 由统一认证中心（CAS）直接释放「电子邮箱」属性，无需任何外部通讯录凭据。
 //
 // 使用前提：CAS_VALIDATE_PATH 必须指向能返回属性的 CAS 3.0 端点（如 Casdoor 的
 // /cas/<org>/<app>/p3/serviceValidate、Apereo CAS 的 /p3/serviceValidate），

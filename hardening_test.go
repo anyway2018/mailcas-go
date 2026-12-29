@@ -88,7 +88,6 @@ func TestLoginFlowRejectsDisallowedLoginURL(t *testing.T) {
 		LoginPath:           "/login",
 		CASBaseURL:          mock.URL,
 		CASValidatePath:     "/serviceValidate",
-		MailResolver:        "cas",
 		CASMailAttributes:   []string{"email"},
 		FallbackURL:         "https://mail.example.edu.cn/",
 		HTTPTimeout:         5 * time.Second,
@@ -283,7 +282,6 @@ func TestReadyzProbePanicDoesNotWedge(t *testing.T) {
 	cfg := &Config{
 		CASBaseURL:      "https://cas.example.edu.cn",
 		CASValidatePath: "/serviceValidate",
-		MailResolver:    "cas",
 		ReadyCacheTTL:   time.Minute,
 	}
 	srv := &server{
@@ -331,7 +329,6 @@ func TestReadyzConcurrentProbesMerged(t *testing.T) {
 	cfg := &Config{
 		CASBaseURL:      mock.URL,
 		CASValidatePath: "/serviceValidate",
-		MailResolver:    "cas",
 		HTTPTimeout:     2 * time.Second,
 		ReadyCacheTTL:   time.Minute,
 	}

@@ -1,5 +1,30 @@
 # 变更记录
 
+## v3.9.0 — 彻底移除企业微信路线 + 部署自检 CLI + 独立审计日志
+
+> 本版本为**架构收敛与运维增强**版本：来源层固定为 CAS 3.0 属性直取，彻底移除企业微信通讯录路线。源于真实环境实测——企业微信 `biz_mail` 在新老自建应用均无法服务端静默读取，而 CAS 属性取邮箱可正常单点登录腾讯企业邮与网易企业邮箱。既有腾讯/网易目标层与全部 Prometheus 指标、告警约定保持不变，仅需确认 `.env` 不再包含任何 `WXWORK_*` / `MAIL_RESOLVER` 变量。
+
+### 移除企业微信通讯录路线
+
+- 删除 `wecom.go` / `wecom_test.go`，移除 `MAIL_RESOLVER` 与全部 `WXWORK_*` 配置项；来源层固定为 `casAttrResolver`（CAS 3.0 属性直取邮箱），`newMailResolver(cfg)` 不再按配置分支。`MailResolver` 接口与契约测试保留，供未来接入 LDAP/AD 等来源。
+- 将 `isTokenExpired` 从 `wecom.go` 迁入 `token.go`（`exmail.go` 仍复用），`TestIsTokenExpired` 迁入 `token_test.go`。
+- 删除 `handler.go` 中企业微信账号状态（`status=2/5`）禁用拦截逻辑；`/readyz` 与启动预热移除企业微信通讯录 token 探测，检查项由 3 项收敛为 2 项（CAS / 目标层）。
+- `CAS_VALIDATE_PATH` 默认值由 `/serviceValidate` 对齐为 `/p3/serviceValidate`，与 `.env.example`、`docs/00`、Makefile 提示一致（来源层现固定要求能返回属性的 CAS 3.0 端点）。
+
+### 新增能力
+
+- **【运维】部署前自检 CLI `mailcas-go --check-config` / `make check-config`**：不起 HTTP 服务、不打开审计文件，仅加载配置、打印脱敏摘要与启动告警，并复用 `/readyz` 的上游探测逻辑试连 CAS 与目标层，输出 `[OK]` / `[FAIL]`；任一失败以非零码退出，便于部署前发现配置与上游连通性问题。详见 `checkconfig.go`、`checkconfig_test.go`。
+- **【合规】独立审计日志 `AUDIT_LOG_PATH`（可选）**：设置后以 JSON Lines 追加写独立文件，记录每次登录成功与各阶段失败事件（`time` / `school` / `uid` / `event` / `stage` / `target` / `reason` / `elapsed_ms`），严格脱敏，不含完整邮箱、密钥、票据或一次性登录链接；写失败仅忽略，不影响登录主流程。详见 `audit.go`、`handler_test.go`。
+
+### 文档与配置
+
+- 重写 `.env.example`、`README.md`、`docs/00`、`docs/01`、`docs/02`、`docs/03`、`docs/04`、`ROADMAP.md`，清除全部企业微信通讯录、`MAIL_RESOLVER`、`WXWORK_*`、`biz_mail` 来源表述与错误码速查；同步更新 `Makefile`、`Dockerfile`、`scripts/healthcheck.sh`、`scripts/uninstall.sh`、`deploy/prometheus/alerts.yml`。
+- `ROADMAP.md` 标注网易企业邮箱已实测联调通过、P4 审计日志与配置校验 CLI 已完成，并在「明确不做」补记企业微信通讯录路线结论。
+
+### 验证
+
+- `gofmt -l .` 无输出、`go vet ./...` 通过、`go test -race ./...` 全绿。
+
 ## 文档修订（不升版本）— 对齐企业微信 biz_mail 新建应用限制与 CAS 推荐结论
 
 > 仅文档与配置注释修订，代码、默认值与版本号均不变（仍为 v3.8.1）。源于真实环境实测：腾讯企业邮走 CAS 属性取邮箱可单点登录通过，走企业微信 `biz_mail` 走不通。

@@ -34,13 +34,11 @@ type exmailClient struct {
 }
 
 // accessToken 获取并缓存腾讯企业邮 access_token。
-// 注意：企业邮与企业微信通讯录是两个独立的 token 体系，必须使用各自的 secret 分别获取。
 // stale 非空表示调用方手里的 token 已被上游拒绝，需要换取「不同于 stale」的新 token；
 // 为空表示走常规路径，有缓存即用。
 // 通过 lockRefresh 串行化上游 gettoken，配合二次 get 检查收敛并发刷新。
 //
-// 关键：stale 路径同样必须参与二次检查，否则并发重试会各自打上游造成惊群
-// （详见 wecom.go accessToken 的说明）。
+// 关键：stale 路径同样必须参与二次检查，否则并发重试会各自打上游造成惊群。
 func (e *exmailClient) accessToken(ctx context.Context, stale string) (string, error) {
 	if stale == "" {
 		if t := e.cache.get(); t != "" {
@@ -89,11 +87,11 @@ func (e *exmailClient) probeToken(ctx context.Context) error {
 	return err
 }
 
-// GetLoginURL 用企业邮箱账号(biz_mail)换取一次性免密登录链接。
+// GetLoginURL 用企业邮箱账号换取一次性免密登录链接。
 // login_url 一次性有效且有效期短（约 300 秒），不可缓存、不可复用。
 //
 // 实现 LoginTarget 接口（见 target.go）。
-func (e *exmailClient) GetLoginURL(ctx context.Context, bizMail string) (string, error) {
+func (e *exmailClient) GetLoginURL(ctx context.Context, mail string) (string, error) {
 	var stale string // 上一轮被上游拒绝的 token
 	var lastErr error
 	retried := false
@@ -105,7 +103,7 @@ func (e *exmailClient) GetLoginURL(ctx context.Context, bizMail string) (string,
 		}
 		u := buildURL(e.apiBase, "/service/get_login_url", map[string]string{
 			"access_token": token,
-			"userid":       bizMail,
+			"userid":       mail,
 		})
 		var resp exmailLoginURLResp
 		if err := getJSON(ctx, e.client, u, &resp); err != nil {

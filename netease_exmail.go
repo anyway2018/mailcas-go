@@ -77,7 +77,7 @@ type neteaseSSOSignData struct {
 //     → 换取一次性签名 sign 与动态 endpoint；
 //  3. 拼免密登录 URL：{endpoint}?sso_token={sign}&account_name={前缀}&domain={域名}。
 //
-// 与腾讯企业邮的适配点：邮箱来源侧（企业微信 / CAS）仍返回完整邮箱，
+// 与腾讯企业邮的适配点：邮箱来源侧（CAS 3.0 属性）仍返回完整邮箱，
 // 由本实现内部拆分为 accountName（前缀）+ domain（域名），对主流程透明；
 // ssoAuthToken 与腾讯 access_token 分属不同进程内 tokenCache，绝不混用。
 type neteaseExmailClient struct {
@@ -123,7 +123,7 @@ func randomNonce() (string, error) {
 }
 
 // ssoAuthToken 获取并缓存「单点登录辅助凭证」ssoAuthToken。
-// 语义与 exmailClient.accessToken / wecomResolver.accessToken 完全一致：
+// 语义与 exmailClient.accessToken 完全一致：
 //   - stale 非空表示上一轮 ssoSign 因 token 失效被拒，需换取「不同于 stale」的新 token；
 //   - 通过 lockRefresh 串行化上游调用 + 二次 get 检查，收敛并发刷新为一次。
 func (n *neteaseExmailClient) ssoAuthToken(ctx context.Context, stale string) (string, error) {
@@ -190,7 +190,7 @@ func neteaseTokenTTL(expiredTime int64, skew time.Duration) time.Duration {
 	return ttl
 }
 
-// GetLoginURL 用完整企业邮箱账号（biz_mail）换取网易企业邮箱一次性免密登录链接。
+// GetLoginURL 用完整企业邮箱账号换取网易企业邮箱一次性免密登录链接。
 // sign 一次性有效、不可缓存或复用；endpoint 动态下发、每次以接口返回为准。
 //
 // 实现 LoginTarget 接口（见 target.go）。

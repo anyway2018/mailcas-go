@@ -16,9 +16,8 @@ const warmupTimeout = 5 * time.Second
 // （如 300 人同时点登录）叠加刚重启的场景下，tokenCache 的刷新锁会让
 // 所有请求排队等待同一次上游 gettoken，表现为首批用户集体卡顿。
 //
-// 预热策略：
-//   - 企业微信通讯录 token（仅 MAIL_RESOLVER=wecom 时）
-//   - 登录目标侧 token（目标实现 targetProber 时）
+// 预热策略：登录目标侧 token（目标实现 targetProber 时）。
+// 来源层固定为 CAS 属性直取，无需预热凭据。
 //
 // 失败处理：预热失败**不阻塞启动**。上游可能暂时不可用、凭据可能尚未生效，
 // 这些都应由运行期请求与 /readyz 探测暴露，而非让服务起不来。
@@ -26,15 +25,6 @@ const warmupTimeout = 5 * time.Second
 func (s *server) warmup(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, warmupTimeout)
 	defer cancel()
-
-	// 企业微信通讯录 token
-	if r, ok := s.resolver.(*wecomResolver); ok {
-		if _, err := r.accessToken(ctx, ""); err != nil {
-			s.logger.Warn("启动预热企业微信 token 失败（不阻塞启动）", "err", err)
-		} else {
-			s.logger.Info("启动预热企业微信 token 成功")
-		}
-	}
 
 	// 登录目标侧 token
 	if p, ok := s.target.(targetProber); ok {

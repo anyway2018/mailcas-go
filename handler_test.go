@@ -3,9 +3,10 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +20,22 @@ func (e *errResolver) Resolve(_ context.Context, _ Identity) (MailInfo, error) {
 	return MailInfo{}, e.err
 }
 
-func TestLoginFlowEndToEnd(t *testing.T) {
-	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// newCASExmailServer 构造一个同时模拟 CAS 3.0 属性端点与腾讯企业邮 API 的 httptest 服务。
+func newCASExmailServer(t *testing.T, onLoginURL func(mail string)) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/p3/serviceValidate":
+			if r.URL.Query().Get("ticket") == "ST-BAD" {
+				_, _ = w.Write([]byte(`<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas">` +
+					`<cas:authenticationFailure code="INVALID_TICKET"/>` +
+					`</cas:serviceResponse>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas">` +
+				`<cas:authenticationSuccess><cas:user>24548</cas:user><cas:attributes>` +
+				`<cas:email>shi@example.edu.cn</cas:email>` +
+				`</cas:attributes></cas:authenticationSuccess></cas:serviceResponse>`))
 		case "/serviceValidate":
 			if r.URL.Query().Get("ticket") == "ST-BAD" {
 				_, _ = w.Write([]byte(`<serviceResponse><authenticationFailure code="INVALID_TICKET"/>` +
@@ -31,28 +45,20 @@ func TestLoginFlowEndToEnd(t *testing.T) {
 			_, _ = w.Write([]byte(`<serviceResponse><authenticationSuccess><user>24548</user>` +
 				`</authenticationSuccess></serviceResponse>`))
 		case "/cgi-bin/gettoken":
-			switch r.URL.Query().Get("corpid") {
-			case "ww_wecom":
-				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_WECOM","expires_in":7200}`))
-			case "ww_exmail":
-				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
-			default:
+			if r.URL.Query().Get("corpid") != "ww_exmail" {
 				_, _ = w.Write([]byte(`{"errcode":40013,"errmsg":"invalid corpid"}`))
-			}
-		case "/cgi-bin/user/get":
-			if r.URL.Query().Get("access_token") != "TOK_WECOM" {
-				t.Errorf("user/get 使用了错误的 token")
-			}
-			if r.URL.Query().Get("userid") == "24548" {
-				_, _ = w.Write([]byte(`{"errcode":0,"userid":"24548","biz_mail":"shi@example.edu.cn","status":1}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"errcode":60111,"errmsg":"userid not found"}`))
+			_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
 		case "/cgi-bin/service/get_login_url":
 			if r.URL.Query().Get("access_token") != "TOK_EXMAIL" {
 				t.Errorf("get_login_url 使用了错误的 token")
 			}
-			if r.URL.Query().Get("userid") == "shi@example.edu.cn" {
+			mail := r.URL.Query().Get("userid")
+			if onLoginURL != nil {
+				onLoginURL(mail)
+			}
+			if mail == "shi@example.edu.cn" {
 				_, _ = w.Write([]byte(`{"errcode":0,"login_url":"https://exmail.example.edu.cn/sso?code=ONCE"}`))
 				return
 			}
@@ -61,49 +67,38 @@ func TestLoginFlowEndToEnd(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
+}
+
+// TestLoginFlowEndToEnd 验证 CAS 3.0 属性 -> 腾讯企业邮的最小端到端链路。
+func TestLoginFlowEndToEnd(t *testing.T) {
+	mock := newCASExmailServer(t, nil)
 	defer mock.Close()
 
 	apiBase := mock.URL + "/cgi-bin"
-
 	cfg := &Config{
-		SchoolName:          "example",
-		PublicBaseURL:       "https://mailcas.example.edu.cn",
-		LoginPath:           "/login",
-		CASBaseURL:          mock.URL,
-		CASLoginPath:        "/login",
-		CASValidatePath:     "/serviceValidate",
-		MailResolver:        "wecom",
-		WecomCorpID:         "ww_wecom",
-		WecomSecret:         "s1",
-		WecomUserIDTemplate: "{uid}",
-		WecomMailField:      "biz_mail",
-		ExmailCorpID:        "ww_exmail",
-		ExmailSecret:        "s2",
-		FallbackURL:         "https://mail.example.edu.cn/",
-		HTTPTimeout:         5 * time.Second,
-		TokenCacheSkew:      200 * time.Second,
+		SchoolName:        "example",
+		PublicBaseURL:     "https://mailcas.example.edu.cn",
+		LoginPath:         "/login",
+		CASBaseURL:        mock.URL,
+		CASLoginPath:      "/p3/login",
+		CASValidatePath:   "/p3/serviceValidate",
+		CASMailAttributes: []string{"email", "mail"},
+		ExmailCorpID:      "ww_exmail",
+		ExmailSecret:      "s2",
+		FallbackURL:       "https://mail.example.edu.cn/",
+		HTTPTimeout:       5 * time.Second,
+		TokenCacheSkew:    200 * time.Second,
 	}
 	client := newHTTPClient(cfg.HTTPTimeout)
 	srv := &server{
-		cfg:    cfg,
-		client: client,
-		auth:   &casAuthenticator{client: client, cfg: cfg},
-		resolver: &wecomResolver{
-			client:    client,
-			cfg:       cfg,
-			cache:     &tokenCache{},
-			apiBase:   apiBase,
-			userIDTpl: cfg.WecomUserIDTemplate,
-			mailField: cfg.WecomMailField,
-		},
-		target: &exmailClient{
-			client:  client,
-			cfg:     cfg,
-			cache:   &tokenCache{},
-			apiBase: apiBase,
-		},
-		metrics: newMetrics(),
-		logger:  newLogger("error"),
+		cfg:      cfg,
+		client:   client,
+		auth:     &casAuthenticator{client: client, cfg: cfg},
+		resolver: &casAttrResolver{mailAttrs: cfg.CASMailAttributes},
+		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
+		metrics:  newMetrics(),
+		logger:   newLogger("error"),
+		auditor:  nil,
 	}
 
 	call := func(target string) string {
@@ -118,7 +113,7 @@ func TestLoginFlowEndToEnd(t *testing.T) {
 
 	// 场景 1：无 ticket → 重定向到 CAS 登录页
 	loc := call("/login")
-	want := mock.URL + "/login?service=https%3A%2F%2Fmailcas.example.edu.cn%2Flogin"
+	want := mock.URL + "/p3/login?service=https%3A%2F%2Fmailcas.example.edu.cn%2Flogin"
 	if loc != want {
 		t.Fatalf("CAS 跳转不符: got=%s want=%s", loc, want)
 	}
@@ -132,6 +127,9 @@ func TestLoginFlowEndToEnd(t *testing.T) {
 	// 场景 3：CAS 校验失败 → 兜底
 	if loc = call("/login?ticket=ST-BAD"); loc != cfg.FallbackURL {
 		t.Fatalf("CAS 失败应兜底，实际: %s", loc)
+	}
+	if got := srv.metrics.success.Load(); got != 1 {
+		t.Errorf("应计入 success=1，实际 %d", got)
 	}
 }
 
@@ -171,102 +169,7 @@ func TestHealthzMethodNotAllowed(t *testing.T) {
 	}
 }
 
-// TestLoginFlowAccountDisabled 验证 status=2(禁用)/5(退出) 的成员被拦截，
-// 不换取一次性登录链接，直接兜底跳转。
-// 旧版注释声称覆盖 2 和 5，实际只硬编码了 2，status=5 分支零覆盖。
-func TestLoginFlowAccountDisabled(t *testing.T) {
-	for _, status := range []int{2, 5} {
-		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
-			var loginURLCalled bool
-			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/serviceValidate":
-					_, _ = w.Write([]byte(`<serviceResponse><authenticationSuccess><user>24548</user></authenticationSuccess></serviceResponse>`))
-				case "/cgi-bin/gettoken":
-					if r.URL.Query().Get("corpid") == "ww_wecom" {
-						_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_WECOM","expires_in":7200}`))
-					} else {
-						_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
-					}
-				case "/cgi-bin/user/get":
-					_, _ = w.Write([]byte(fmt.Sprintf(
-						`{"errcode":0,"userid":"24548","biz_mail":"shi@example.edu.cn","status":%d}`, status)))
-				case "/cgi-bin/service/get_login_url":
-					loginURLCalled = true
-					_, _ = w.Write([]byte(`{"errcode":0,"login_url":"https://exmail.example.edu.cn/sso?code=ONCE"}`))
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			defer mock.Close()
-
-			apiBase := mock.URL + "/cgi-bin"
-			cfg := &Config{
-				SchoolName:          "example",
-				PublicBaseURL:       "https://mailcas.example.edu.cn",
-				LoginPath:           "/login",
-				CASBaseURL:          mock.URL,
-				CASLoginPath:        "/login",
-				CASValidatePath:     "/serviceValidate",
-				MailResolver:        "wecom",
-				WecomCorpID:         "ww_wecom",
-				WecomSecret:         "s1",
-				WecomUserIDTemplate: "{uid}",
-				WecomMailField:      "biz_mail",
-				ExmailCorpID:        "ww_exmail",
-				ExmailSecret:        "s2",
-				FallbackURL:         "https://mail.example.edu.cn/",
-				HTTPTimeout:         5 * time.Second,
-				TokenCacheSkew:      200 * time.Second,
-			}
-			client := newHTTPClient(cfg.HTTPTimeout)
-			srv := &server{
-				cfg:    cfg,
-				client: client,
-				auth:   &casAuthenticator{client: client, cfg: cfg},
-				resolver: &wecomResolver{
-					client:    client,
-					cfg:       cfg,
-					cache:     &tokenCache{},
-					apiBase:   apiBase,
-					userIDTpl: cfg.WecomUserIDTemplate,
-					mailField: cfg.WecomMailField,
-				},
-				target: &exmailClient{
-					client:  client,
-					cfg:     cfg,
-					cache:   &tokenCache{},
-					apiBase: apiBase,
-				},
-				metrics: newMetrics(),
-				logger:  newLogger("error"),
-			}
-
-			req := httptest.NewRequest(http.MethodGet, "/login?ticket=ST-OK", nil)
-			rec := httptest.NewRecorder()
-			srv.handleLogin(rec, req)
-
-			if rec.Code != http.StatusFound {
-				t.Fatalf("status=%d 应 302，实际 %d", status, rec.Code)
-			}
-			if loc := rec.Header().Get("Location"); loc != cfg.FallbackURL {
-				t.Fatalf("status=%d 应跳兜底，实际: %s", status, loc)
-			}
-			if loginURLCalled {
-				t.Fatalf("status=%d 不应换取一次性登录链接", status)
-			}
-			// 计入 resolve 失败，且不得计入成功
-			if got := srv.metrics.failureCount("resolve"); got != 1 {
-				t.Errorf("status=%d 应计入 resolve 失败=1，实际 %d", status, got)
-			}
-			if got := srv.metrics.success.Load(); got != 0 {
-				t.Errorf("status=%d 不得计入 success，实际 %d", status, got)
-			}
-		})
-	}
-}
-
-// TestLoginFlowResolveFailure 覆盖 handler.go 的 resolve 失败分支（此前零覆盖）：
+// TestLoginFlowResolveFailure 覆盖 handler.go 的 resolve 失败分支：
 // 必须 302 到兜底地址、带 no-store、计入 resolve 失败，且绝不暴露 500。
 func TestLoginFlowResolveFailure(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +195,7 @@ func TestLoginFlowResolveFailure(t *testing.T) {
 		cfg:      cfg,
 		client:   client,
 		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &errResolver{err: errors.New("通讯录不可用")},
+		resolver: &errResolver{err: errors.New("CAS 属性解析失败")},
 		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: mock.URL},
 		metrics:  newMetrics(),
 		logger:   newLogger("error"),
@@ -322,22 +225,18 @@ func TestLoginFlowResolveFailure(t *testing.T) {
 	}
 }
 
-// TestLoginFlowExmailFailure 覆盖 handler.go 的 get_login_url 失败分支（此前零覆盖）。
+// TestLoginFlowExmailFailure 覆盖 handler.go 的 get_login_url 失败分支。
 func TestLoginFlowExmailFailure(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/serviceValidate":
-			_, _ = w.Write([]byte(`<serviceResponse><authenticationSuccess><user>24548</user></authenticationSuccess></serviceResponse>`))
+			_, _ = w.Write([]byte(`<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas">` +
+				`<cas:authenticationSuccess><cas:user>24548</cas:user><cas:attributes>` +
+				`<cas:email>shi@example.edu.cn</cas:email>` +
+				`</cas:attributes></cas:authenticationSuccess></cas:serviceResponse>`))
 		case "/cgi-bin/gettoken":
-			if r.URL.Query().Get("corpid") == "ww_wecom" {
-				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_WECOM","expires_in":7200}`))
-			} else {
-				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
-			}
-		case "/cgi-bin/user/get":
-			_, _ = w.Write([]byte(`{"errcode":0,"userid":"24548","biz_mail":"shi@example.edu.cn","status":1}`))
+			_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
 		case "/cgi-bin/service/get_login_url":
-			// 企业邮鉴权失败
 			_, _ = w.Write([]byte(`{"errcode":60011,"errmsg":"no privilege"}`))
 		default:
 			http.NotFound(w, r)
@@ -347,32 +246,26 @@ func TestLoginFlowExmailFailure(t *testing.T) {
 
 	apiBase := mock.URL + "/cgi-bin"
 	cfg := &Config{
-		PublicBaseURL:       "https://mailcas.example.edu.cn",
-		LoginPath:           "/login",
-		CASBaseURL:          mock.URL,
-		CASValidatePath:     "/serviceValidate",
-		WecomCorpID:         "ww_wecom",
-		WecomSecret:         "s1",
-		WecomUserIDTemplate: "{uid}",
-		WecomMailField:      "biz_mail",
-		ExmailCorpID:        "ww_exmail",
-		ExmailSecret:        "s2",
-		FallbackURL:         "https://mail.example.edu.cn/",
-		HTTPTimeout:         5 * time.Second,
-		TokenCacheSkew:      200 * time.Second,
+		PublicBaseURL:     "https://mailcas.example.edu.cn",
+		LoginPath:         "/login",
+		CASBaseURL:        mock.URL,
+		CASValidatePath:   "/serviceValidate",
+		CASMailAttributes: []string{"email"},
+		ExmailCorpID:      "ww_exmail",
+		ExmailSecret:      "s2",
+		FallbackURL:       "https://mail.example.edu.cn/",
+		HTTPTimeout:       5 * time.Second,
+		TokenCacheSkew:    200 * time.Second,
 	}
 	client := newHTTPClient(cfg.HTTPTimeout)
 	srv := &server{
-		cfg:    cfg,
-		client: client,
-		auth:   &casAuthenticator{client: client, cfg: cfg},
-		resolver: &wecomResolver{
-			client: client, cfg: cfg, cache: &tokenCache{},
-			apiBase: apiBase, userIDTpl: cfg.WecomUserIDTemplate, mailField: cfg.WecomMailField,
-		},
-		target:  &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
-		metrics: newMetrics(),
-		logger:  newLogger("error"),
+		cfg:      cfg,
+		client:   client,
+		auth:     &casAuthenticator{client: client, cfg: cfg},
+		resolver: &casAttrResolver{mailAttrs: cfg.CASMailAttributes},
+		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
+		metrics:  newMetrics(),
+		logger:   newLogger("error"),
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/login?ticket=ST-OK", nil)
@@ -396,84 +289,54 @@ func TestLoginFlowExmailFailure(t *testing.T) {
 	}
 }
 
-// TestLoginFlowCASResolver 验证 MAIL_RESOLVER=cas 的端到端链路：
-// CAS 3.0 p3/serviceValidate 返回 email 属性 -> 直接换取企业邮 login_url，
-// 全程不调用企业微信 gettoken / user/get（老版本无企业微信场景）。
-func TestLoginFlowCASResolver(t *testing.T) {
-	var wecomCalled bool
-	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/p3/serviceValidate":
-			_, _ = w.Write([]byte(`<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas">` +
-				`<cas:authenticationSuccess><cas:user>24548</cas:user><cas:attributes>` +
-				`<cas:email>shi@example.edu.cn</cas:email>` +
-				`</cas:attributes></cas:authenticationSuccess></cas:serviceResponse>`))
-		case "/cgi-bin/gettoken":
-			// 企业邮 gettoken（企业微信通讯录的 gettoken 与本路径相同，但 cas 模式只会请求企业邮的 corpid）
-			if r.URL.Query().Get("corpid") == "ww_exmail" {
-				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
-				return
-			}
-			wecomCalled = true
-			_, _ = w.Write([]byte(`{"errcode":40013,"errmsg":"should not be called"}`))
-		case "/cgi-bin/user/get":
-			// 企业微信通讯录端点：cas 模式绝不应触碰
-			wecomCalled = true
-			_, _ = w.Write([]byte(`{"errcode":40013,"errmsg":"should not be called"}`))
-		case "/cgi-bin/service/get_login_url":
-			if r.URL.Query().Get("userid") == "shi@example.edu.cn" {
-				_, _ = w.Write([]byte(`{"errcode":0,"login_url":"https://exmail.example.edu.cn/sso?code=ONCE"}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"errcode":60011,"errmsg":"no privilege"}`))
-		default:
-			http.NotFound(w, r)
+// TestAuditLog 验证独立审计日志：成功与失败各追加一条 JSON Lines，
+// 且不含登录链接、密钥或任何凭据。
+func TestAuditLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	a, err := newAuditor(path, "example")
+	if err != nil {
+		t.Fatalf("newAuditor 失败: %v", err)
+	}
+	defer a.close()
+
+	a.record(auditRecord{UID: "24548", Event: "sso_success", Target: "tencent", ElapsedMS: 12})
+	a.record(auditRecord{UID: "24548", Event: "get_login_url_failed", Stage: "get_login_url",
+		Reason: safeErr(errors.New(`Get "https://api.exmail.qq.com/cgi-bin/gettoken?corpid=ww1&corpsecret=SECRET": timeout`))})
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取审计文件失败: %v", err)
+	}
+	text := string(raw)
+	for _, want := range []string{"sso_success", "get_login_url_failed", `"school":"example"`, `"uid":"24548"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("审计日志缺少 %q: %s", want, text)
 		}
-	}))
-	defer mock.Close()
+	}
+	if strings.Contains(text, "SECRET") || strings.Contains(text, "corpsecret=SECRET") {
+		t.Errorf("审计日志泄露了密钥: %s", text)
+	}
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("期望 2 条 JSON Lines，实际 %d: %s", len(lines), text)
+	}
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "{") || !strings.HasSuffix(line, "}") {
+			t.Errorf("审计行不是合法 JSON 对象: %s", line)
+		}
+	}
+}
 
-	apiBase := mock.URL + "/cgi-bin"
-	cfg := &Config{
-		SchoolName:        "example",
-		PublicBaseURL:     "https://mailcas.example.edu.cn",
-		LoginPath:         "/login",
-		CASBaseURL:        mock.URL,
-		CASLoginPath:      "/p3/login",
-		CASValidatePath:   "/p3/serviceValidate",
-		MailResolver:      "cas",
-		CASMailAttributes: []string{"email", "mail"},
-		ExmailCorpID:      "ww_exmail",
-		ExmailSecret:      "s2",
-		FallbackURL:       "https://mail.example.edu.cn/",
-		HTTPTimeout:       5 * time.Second,
-		TokenCacheSkew:    200 * time.Second,
+func TestSafeErr(t *testing.T) {
+	if got := safeErr(nil); got != "" {
+		t.Errorf("nil 应返回空串，实际 %q", got)
 	}
-	client := newHTTPClient(cfg.HTTPTimeout)
-	srv := &server{
-		cfg:      cfg,
-		client:   client,
-		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: cfg.CASMailAttributes},
-		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
-		metrics:  newMetrics(),
-		logger:   newLogger("error"),
+	got := safeErr(errors.New(`Get "https://api.exmail.qq.com/cgi-bin/gettoken?corpid=ww1&corpsecret=TOPSECRET&access_token=TOK": dial timeout`))
+	if strings.Contains(got, "TOPSECRET") || strings.Contains(got, "TOK") {
+		t.Errorf("safeErr 未脱敏凭据: %s", got)
 	}
-
-	req := httptest.NewRequest(http.MethodGet, "/login?ticket=ST-OK", nil)
-	rec := httptest.NewRecorder()
-	srv.handleLogin(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Fatalf("期望 302，实际 %d", rec.Code)
-	}
-	if loc := rec.Header().Get("Location"); loc != "https://exmail.example.edu.cn/sso?code=ONCE" {
-		t.Fatalf("cas 模式成功跳转不符: %s", loc)
-	}
-	if wecomCalled {
-		t.Fatalf("cas 模式不应调用企业微信接口")
-	}
-	if got := srv.metrics.success.Load(); got != 1 {
-		t.Errorf("应计入 success=1，实际 %d", got)
+	if !strings.Contains(got, "?xxx") {
+		t.Errorf("safeErr 应保留脱敏后的 URL 主干: %s", got)
 	}
 }
 

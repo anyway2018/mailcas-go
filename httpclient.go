@@ -21,7 +21,7 @@ import (
 //   - ForceAttemptHTTP2：自定义 Transport 若不显式开启，即使上游支持 HTTP/2 也会
 //     退化为 HTTP/1.1，在高并发下多一次连接建立与队头阻塞。
 //   - MaxIdleConnsPerHost：默认 2 对本项目远远不够——所有上游调用都集中在
-//     企业微信/企业邮两个 host 上，连接无法复用会显著放大 TLS 握手成本。
+//     CAS 与企业邮两个 host 上，连接无法复用会显著放大 TLS 握手成本。
 //     这里按「300 人同时登录、单次请求含 2~3 个上游调用」的量级留足余量。
 func newHTTPClient(timeout time.Duration) *http.Client {
 	transport := &http.Transport{
@@ -42,7 +42,7 @@ func newHTTPClient(timeout time.Duration) *http.Client {
 }
 
 // redactURL 把 URL 的查询串替换为 "xxx"，用于错误信息脱敏。
-// gettoken / user/get 等接口把 corpsecret、access_token 放在查询参数里，
+// gettoken / get_login_url 等接口把 corpsecret、access_token 放在查询参数里，
 // 而 net/http 在请求失败时会把完整 URL 写进 *url.Error；若原样包装进日志，
 // 网络抖动时明文密钥就会落到日志文件/采集系统。此函数只保留协议、主机与路径。
 func redactURL(rawURL string) string {

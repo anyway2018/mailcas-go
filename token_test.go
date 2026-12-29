@@ -37,16 +37,23 @@ func TestTokenCacheExpiry(t *testing.T) {
 	}
 }
 
-// isTokenExpired 的正反例已在 wecom_test.go 的 TestIsTokenExpired 中完整覆盖，
-// 此处不再重复断言（避免同一语义两处维护）。
+func TestIsTokenExpired(t *testing.T) {
+	for _, code := range []int{40001, 40014, 42001} {
+		if !isTokenExpired(code) {
+			t.Errorf("%d 应判定为 token 过期", code)
+		}
+	}
+	for _, code := range []int{0, 60011, 60111, 40003} {
+		if isTokenExpired(code) {
+			t.Errorf("%d 不应判定为 token 过期", code)
+		}
+	}
+}
 
 // TestTokenCacheConcurrentRefresh 验证并发刷新时只有一次上游 gettoken 真正执行。
 //
-// 注意：这里调用的是**真实的** wecomResolver.accessToken，而不是在测试里重新实现
-// 一遍刷新逻辑。旧版测试自行模拟「get -> lockRefresh -> 二次 get -> 上游 -> set」
-// 并断言自己那遍实现的结果，生产的 accessToken 从未在并发下被执行过，
-// 从而掩盖了「stale 重试路径跳过二次检查导致惊群」的真实缺陷
-// （实测旧实现 20 并发 -> 20 次上游调用）。
+// 注意：这里调用的是**真实的** exmailClient.accessToken，而不是在测试里重新实现
+// 一遍刷新逻辑，确保生产路径在并发下经过实际验证。
 func TestTokenCacheConcurrentRefresh(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,10 +67,9 @@ func TestTokenCacheConcurrentRefresh(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := &Config{WecomCorpID: "ww1", WecomSecret: "s", TokenCacheSkew: 200 * time.Second}
-	r := &wecomResolver{
-		client: srv.Client(), cfg: cfg, cache: &tokenCache{},
-		apiBase: srv.URL, userIDTpl: "{uid}", mailField: "biz_mail",
+	cfg := &Config{ExmailCorpID: "ww1", ExmailSecret: "s", TokenCacheSkew: 200 * time.Second}
+	e := &exmailClient{
+		client: srv.Client(), cfg: cfg, cache: &tokenCache{}, apiBase: srv.URL,
 	}
 
 	const workers = 50
@@ -73,7 +79,7 @@ func TestTokenCacheConcurrentRefresh(t *testing.T) {
 	for i := 0; i < workers; i++ {
 		go func(idx int) {
 			defer wg.Done()
-			tok, err := r.accessToken(context.Background(), "")
+			tok, err := e.accessToken(context.Background(), "")
 			if err != nil {
 				t.Errorf("accessToken 失败: %v", err)
 				return
@@ -94,10 +100,9 @@ func TestTokenCacheConcurrentRefresh(t *testing.T) {
 	}
 }
 
-// TestAccessTokenStaleConverges 锁定本次修复的核心回归：
+// TestAccessTokenStaleConverges 锁定核心回归：
 // N 个并发请求同时携带同一个已被上游拒绝的 stale token 时，
 // 必须收敛为 1 次上游 gettoken，其余 goroutine 复用刷新后的新 token。
-// 旧实现（force=true 跳过二次 get）在此场景下会打出 N 次上游调用。
 func TestAccessTokenStaleConverges(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,12 +116,11 @@ func TestAccessTokenStaleConverges(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := &Config{WecomCorpID: "ww1", WecomSecret: "s", TokenCacheSkew: 200 * time.Second}
-	r := &wecomResolver{
-		client: srv.Client(), cfg: cfg, cache: &tokenCache{},
-		apiBase: srv.URL, userIDTpl: "{uid}", mailField: "biz_mail",
+	cfg := &Config{ExmailCorpID: "ww1", ExmailSecret: "s", TokenCacheSkew: 200 * time.Second}
+	e := &exmailClient{
+		client: srv.Client(), cfg: cfg, cache: &tokenCache{}, apiBase: srv.URL,
 	}
-	r.cache.set("STALETOK", time.Hour) // 缓存里是已被上游拒绝的 token
+	e.cache.set("STALETOK", time.Hour) // 缓存里是已被上游拒绝的 token
 
 	const workers = 50
 	tokens := make([]string, workers)
@@ -125,7 +129,7 @@ func TestAccessTokenStaleConverges(t *testing.T) {
 	for i := 0; i < workers; i++ {
 		go func(idx int) {
 			defer wg.Done()
-			tok, err := r.accessToken(context.Background(), "STALETOK")
+			tok, err := e.accessToken(context.Background(), "STALETOK")
 			if err != nil {
 				t.Errorf("accessToken 失败: %v", err)
 				return
@@ -155,14 +159,13 @@ func TestAccessTokenStaleRefreshesWhenCacheUnchanged(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := &Config{WecomCorpID: "ww1", WecomSecret: "s", TokenCacheSkew: 200 * time.Second}
-	r := &wecomResolver{
-		client: srv.Client(), cfg: cfg, cache: &tokenCache{},
-		apiBase: srv.URL, userIDTpl: "{uid}", mailField: "biz_mail",
+	cfg := &Config{ExmailCorpID: "ww1", ExmailSecret: "s", TokenCacheSkew: 200 * time.Second}
+	e := &exmailClient{
+		client: srv.Client(), cfg: cfg, cache: &tokenCache{}, apiBase: srv.URL,
 	}
-	r.cache.set("STALETOK", time.Hour)
+	e.cache.set("STALETOK", time.Hour)
 
-	tok, err := r.accessToken(context.Background(), "STALETOK")
+	tok, err := e.accessToken(context.Background(), "STALETOK")
 	if err != nil {
 		t.Fatalf("应成功刷新: %v", err)
 	}

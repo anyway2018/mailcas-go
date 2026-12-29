@@ -1,10 +1,6 @@
 package main
 
-import (
-	"context"
-	"fmt"
-	"net/http"
-)
+import "context"
 
 // MailInfo 是映射结果：邮箱登录账号 + 账号状态（仅用于日志/审计）。
 type MailInfo struct {
@@ -13,7 +9,7 @@ type MailInfo struct {
 }
 
 // MailResolver 把认证得到的身份信息解析为邮箱登录账号。
-// 不同学校的数据源可能不同（企业微信通讯录 / CAS 属性 / 自建接口 / 数据库等），
+// 不同学校的数据源可能不同（CAS 属性 / 自建接口 / 数据库等），
 // 只需实现本接口并在 newMailResolver 中注册，主流程 handler 无需改动。
 //
 // 参数类型为中立的 Identity（见 identity.go），与具体认证协议解耦：
@@ -23,22 +19,9 @@ type MailResolver interface {
 }
 
 // newMailResolver 按配置选择映射实现。
-func newMailResolver(cfg *Config, client *http.Client) (MailResolver, error) {
-	switch cfg.MailResolver {
-	case "wecom":
-		return &wecomResolver{
-			client:    client,
-			cfg:       cfg,
-			cache:     &tokenCache{},
-			apiBase:   defaultWecomAPIBase,
-			userIDTpl: cfg.WecomUserIDTemplate,
-			mailField: cfg.WecomMailField,
-		}, nil
-	case "cas":
-		return &casAttrResolver{
-			mailAttrs: cfg.CASMailAttributes,
-		}, nil
-	default:
-		return nil, fmt.Errorf("未注册的映射来源: %s", cfg.MailResolver)
-	}
+// 当前固定为 CAS 3.0 属性直取（casAttrResolver），不依赖任何外部通讯录凭据。
+func newMailResolver(cfg *Config) (MailResolver, error) {
+	return &casAttrResolver{
+		mailAttrs: cfg.CASMailAttributes,
+	}, nil
 }

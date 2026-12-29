@@ -290,22 +290,12 @@ func TestFactories(t *testing.T) {
 	})
 
 	t.Run("resolver", func(t *testing.T) {
-		r, err := newMailResolver(&Config{MailResolver: "wecom", WecomUserIDTemplate: "{uid}"}, client)
+		r, err := newMailResolver(&Config{CASMailAttributes: []string{"email"}})
 		if err != nil {
-			t.Fatalf("wecom 应成功: %v", err)
-		}
-		if _, ok := r.(*wecomResolver); !ok {
-			t.Fatalf("应返回 wecomResolver，实际 %T", r)
-		}
-		r, err = newMailResolver(&Config{MailResolver: "cas", CASMailAttributes: []string{"email"}}, client)
-		if err != nil {
-			t.Fatalf("cas 应成功: %v", err)
+			t.Fatalf("resolver 应成功: %v", err)
 		}
 		if _, ok := r.(*casAttrResolver); !ok {
 			t.Fatalf("应返回 casAttrResolver，实际 %T", r)
-		}
-		if _, err := newMailResolver(&Config{MailResolver: "ldap"}, client); err == nil {
-			t.Fatal("未注册来源应报错")
 		}
 	})
 
@@ -327,7 +317,7 @@ func TestFactories(t *testing.T) {
 	})
 }
 
-// TestReadyzAllHealthy 验证全部依赖健康时返回 200 且包含三项检查。
+// TestReadyzAllHealthy 验证全部依赖健康时返回 200 且包含两项检查（CAS + 登录目标）。
 func TestReadyzAllHealthy(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -335,11 +325,7 @@ func TestReadyzAllHealthy(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`<serviceResponse><authenticationFailure code="INVALID_TICKET"/></serviceResponse>`))
 		case "/cgi-bin/gettoken":
-			if r.URL.Query().Get("corpid") == "ww_wecom" {
-				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_WECOM","expires_in":7200}`))
-			} else {
-				_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
-			}
+			_, _ = w.Write([]byte(`{"errcode":0,"access_token":"TOK_EXMAIL","expires_in":7200}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -351,9 +337,6 @@ func TestReadyzAllHealthy(t *testing.T) {
 		LoginPath:       "/login",
 		CASBaseURL:      mock.URL,
 		CASValidatePath: "/serviceValidate",
-		MailResolver:    "wecom",
-		WecomCorpID:     "ww_wecom",
-		WecomSecret:     "s1",
 		ExmailCorpID:    "ww_exmail",
 		ExmailSecret:    "s2",
 		HTTPTimeout:     5 * time.Second,
@@ -362,15 +345,12 @@ func TestReadyzAllHealthy(t *testing.T) {
 	}
 	client := newHTTPClient(cfg.HTTPTimeout)
 	srv := &server{
-		cfg:    cfg,
-		client: client,
-		auth:   &casAuthenticator{client: client, cfg: cfg},
-		resolver: &wecomResolver{
-			client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase,
-			userIDTpl: "{uid}", mailField: "biz_mail",
-		},
-		target: &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
-		logger: newLogger("error"),
+		cfg:      cfg,
+		client:   client,
+		auth:     &casAuthenticator{client: client, cfg: cfg},
+		resolver: &casAttrResolver{mailAttrs: []string{"email"}},
+		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
+		logger:   newLogger("error"),
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
@@ -387,8 +367,8 @@ func TestReadyzAllHealthy(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("readyz 返回非法 JSON: %v", err)
 	}
-	if !body.Ready || len(body.Checks) != 3 {
-		t.Fatalf("期望 ready=true 且 3 项检查，实际 ready=%v checks=%d", body.Ready, len(body.Checks))
+	if !body.Ready || len(body.Checks) != 2 {
+		t.Fatalf("期望 ready=true 且 2 项检查，实际 ready=%v checks=%d", body.Ready, len(body.Checks))
 	}
 }
 
@@ -397,7 +377,6 @@ func TestReadyzUnhealthy(t *testing.T) {
 	cfg := &Config{
 		CASBaseURL:      "http://127.0.0.1:1", // 立即连接拒绝
 		CASValidatePath: "/serviceValidate",
-		MailResolver:    "cas",
 		HTTPTimeout:     2 * time.Second,
 	}
 	client := newHTTPClient(cfg.HTTPTimeout)
@@ -444,7 +423,6 @@ func TestReadyzCacheAvoidsRepeatedUpstreamCalls(t *testing.T) {
 	cfg := &Config{
 		CASBaseURL:      mock.URL,
 		CASValidatePath: "/serviceValidate",
-		MailResolver:    "cas",
 		HTTPTimeout:     2 * time.Second,
 		ReadyCacheTTL:   time.Minute,
 	}

@@ -1,4 +1,4 @@
-.PHONY: build dist test vet fmt run check-env docker-build docker-up docker-down ssl-setup ssl-renew clean
+.PHONY: build dist test vet fmt run check-env check-config docker-build docker-up docker-down ssl-setup ssl-renew clean
 
 APP := mailcas
 GO ?= go
@@ -64,7 +64,7 @@ ssl-setup:
 ssl-renew:
 	./scripts/ssl-renew.sh
 
-## 检查 .env 必填项是否已填写（按当前 MAIL_TARGET / MAIL_RESOLVER 分支，不含真实密钥校验）
+## 检查 .env 必填项是否已填写（按当前 MAIL_TARGET 分支，不含真实密钥校验）
 check-env:
 	@test -f .env || { echo "缺少 .env，请先 cp .env.example .env"; exit 1; }
 	@set -a; . ./.env; set +a; \
@@ -81,13 +81,14 @@ check-env:
 	    netease) for k in NETEASE_APP_ID NETEASE_AUTH_CODE NETEASE_ORG_OPEN_ID; do check_key "$$k"; done ;; \
 	    *) echo "不支持的 MAIL_TARGET=$${MAIL_TARGET}（仅支持 tencent / netease）"; exit 1 ;; \
 	  esac; \
-	  case "$${MAIL_RESOLVER:-wecom}" in \
-	    wecom) for k in WXWORK_CORPID WXWORK_CONTACT_SECRET; do check_key "$$k"; done ;; \
-	    cas) grep -qE '^CAS_VALIDATE_PATH=.*p3/serviceValidate' .env || \
-	      echo "提示：cas 模式建议使用 CAS 3.0 属性端点 CAS_VALIDATE_PATH=.../p3/serviceValidate 以返回 email 属性" ;; \
-	    *) echo "不支持的 MAIL_RESOLVER=$${MAIL_RESOLVER}（仅支持 wecom / cas）"; exit 1 ;; \
-	  esac; \
+	  grep -qE '^CAS_VALIDATE_PATH=.*p3/serviceValidate' .env || \
+	    echo "提示：建议使用 CAS 3.0 属性端点 CAS_VALIDATE_PATH=.../p3/serviceValidate 以返回 email 属性"; \
 	  echo "必填项检查通过"
+
+## 不起服务校验配置并试连上游（CAS + 登录目标），部署前自检用
+check-config:
+	@test -f .env || { echo "缺少 .env，请先 cp .env.example .env"; exit 1; }
+	@set -a; . ./.env; set +a; $(GO) run . --check-config
 
 ## 清理编译产物
 clean:

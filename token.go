@@ -7,7 +7,7 @@ import (
 )
 
 // tokenCache 并发安全地缓存一个 access_token，并在过期前提前让缓存失效。
-// 企业微信通讯录 token 与腾讯企业邮 token 分别使用独立实例，不能混用。
+// 目标层各实现（腾讯企业邮 / 网易企业邮箱）分别使用独立实例，不能混用。
 //
 // 并发刷新（singleflight）：invalidate 之后，高并发请求会同时发现缓存为空，
 // 若不加以协调会各自向 gettoken 发起刷新，造成 token 抖动与上游限流。
@@ -69,5 +69,16 @@ func (c *tokenCache) lockRefresh(ctx context.Context) (func(), error) {
 		return func() { <-c.refreshCh }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+// isTokenExpired 判断是否为 access_token 失效/过期相关错误码。
+// 用于目标层 GetLoginURL 在 token 被上游拒绝时自动刷新重试一次。
+func isTokenExpired(errcode int) bool {
+	switch errcode {
+	case 40001, 40014, 42001:
+		return true
+	default:
+		return false
 	}
 }
