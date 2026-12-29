@@ -4,17 +4,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-配置驱动的 **CAS → 腾讯企业邮** 单点登录网关（Go 标准库实现）。
+配置驱动的 **CAS → 企业邮（腾讯企业邮 / 网易企业邮箱）** 单点登录网关（Go 标准库实现）。
 
-> 用户点击单点链接 → 校验学校 CAS 票据拿到身份 → 按配置解析邮箱账号（查企业微信通讯录 `biz_mail`，或直接从 CAS 3.0 属性取「电子邮箱」）→ 换取腾讯企业邮一次性免密链接 → 302 跳转进邮箱。
+> 用户点击单点链接 → 校验学校 CAS 票据拿到身份 → 按配置解析邮箱账号（查企业微信通讯录 `biz_mail`，或直接从 CAS 3.0 属性取「电子邮箱」）→ 按 `MAIL_TARGET` 换取腾讯企业邮或网易企业邮箱的一次性免密链接 → 302 跳转进邮箱。
 
-**适用场景**：任何使用 CAS 统一身份认证、并使用腾讯企业邮（或企业微信「企业邮箱」）的学校。无论是否部署了企业微信，均可通过 `MAIL_RESOLVER` 切换映射来源。每所学校下载本项目后，在**自己的一台服务器**上用 `docker compose` 独立部署一个实例，只需改 `.env`、不需要改代码。
+**适用场景**：任何使用 CAS 统一身份认证、并使用腾讯企业邮或网易企业邮箱的学校。无论是否部署了企业微信，均可通过 `MAIL_RESOLVER` 切换映射来源；目标邮箱平台通过 `MAIL_TARGET` 切换。每所学校下载本项目后，在**自己的一台服务器**上用 `docker compose` 独立部署一个实例，只需改 `.env`、不需要改代码。
 
 ## 核心特性
 
 - **零代码接入**：全部学校差异（CAS 地址与路径、回调路由、身份→邮箱映射、兜底地址、超时）都通过环境变量配置，代码不含任何学校专属默认值。
 - **三层可插拔架构**：认证层 `Authenticator` / 来源层 `MailResolver` / 目标层 `LoginTarget` 各有接口与工厂，接入新认证协议、新邮箱来源、新登录目标均无需改动主流程；配套契约测试让第三方实现可自证合规。
-- **两种邮箱映射来源**：`MAIL_RESOLVER=wecom` 按工号查企业微信通讯录 `biz_mail`；`MAIL_RESOLVER=cas` 直接从 CAS 3.0 校验属性取「电子邮箱」，适配没有企业微信的老版本腾讯企业邮，无需任何 `WXWORK_*` 密钥。
+- **两种邮箱映射来源**：`MAIL_RESOLVER=wecom` 按工号查企业微信通讯录 `biz_mail`；`MAIL_RESOLVER=cas` 直接从 CAS 3.0 校验属性取「电子邮箱」，适配没有企业微信的老版本企业邮，无需任何 `WXWORK_*` 密钥。
+- **两种登录目标**：`MAIL_TARGET=tencent`（腾讯企业邮 `get_login_url`）/ `MAIL_TARGET=netease`（网易企业邮箱三步换签名 `ssoAuthToken` + `ssoSign` + 拼一次性 URL，邮箱拆分与动态 `endpoint` 自动处理）。无论目标是谁，企业邮箱账号统一取 `biz_mail`。
 - **纯标准库**：`go.mod` 无任何第三方依赖，单二进制 + 单容器，适合学校内网离线编译与部署。
 - **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token（启动时主动预热一次，避免首个请求冷启动）。
 - **离线部署**：打 tag 自动发布多平台预编译二进制与离线部署包（含 arm64，适配国产化服务器），内网无需编译环境即可运行。
@@ -58,7 +59,9 @@ curl http://127.0.0.1:8080/metrics   # 查看指标与 mailcas_build_info
         │       wecom = 用 UID 查企业微信通讯录 biz_mail
         │       cas   = 直接从 CAS 属性取 email（无企业微信场景）
         ├─ 3. 校验账号状态（wecom 模式已禁用/已退出成员直接兜底拦截）
-        ├─ 4. 用邮箱账号换取企业邮一次性免密登录链接（约 300 秒有效）
+        ├─ 4. 按 MAIL_TARGET 换取一次性免密登录链接：
+        │       tencent = 企业邮 get_login_url（约 300 秒有效）
+        │       netease = ssoAuthToken -> ssoSign -> 拼 {endpoint}?sso_token=...
         └─ 5. 302 跳转进入企业邮
 ```
 
@@ -78,7 +81,8 @@ mailcas-go/
 ├── cas_resolver.go       # casAttrResolver：直接从 CAS 3.0 属性取邮箱（无企业微信）
 ├── cas.go                # CAS 2.0/3.0 ST 票据校验（XML，含 attributes 解析）
 ├── exmail.go             # 腾讯企业邮：gettoken + get_login_url（实现 LoginTarget）
-├── httpclient.go         # 带超时与 TLS 校验的 HTTP 客户端
+├── netease_exmail.go     # 网易企业邮箱：ssoAuthToken + ssoSign + 拼一次性 URL（实现 LoginTarget / targetProber）
+├── httpclient.go         # 带超时与 TLS 校验的 HTTP 客户端（getJSON / postJSON）
 ├── token.go              # 并发安全的 token 缓存
 ├── handler.go            # /login 主流程编排 + /healthz
 ├── readyz.go             # /readyz 深度就绪探测（CAS / 企业微信 / 企业邮）+ 结果缓存
@@ -121,14 +125,14 @@ mailcas-go/
 - [部署指南](docs/02-部署指南.md) — 环境准备、凭据获取、Docker/Nginx 与一键 HTTPS、离线部署、升级回滚
 - [接入验收清单](docs/03-接入验收清单.md) — 上线前检查清单与端到端验收用例
 - [运维与故障排查](docs/04-运维与故障排查.md) — 日常维护、监控指标、告警、错误码速查
-- [演进路线](ROADMAP.md) — 三层扩展点、已完成能力、规划方向（网易企业邮 / LDAP / OIDC / SAML）与「明确不做」清单
+- [演进路线](ROADMAP.md) — 三层扩展点、已完成能力（含网易企业邮箱）、规划方向（LDAP / OIDC / SAML）与「明确不做」清单
 - [贡献指南](CONTRIBUTING.md) — 如何参与开发、提交规范与代码约定
 - [安全策略](SECURITY.md) — 安全漏洞报告渠道与已知安全基线
 
 ## 安全提示
 
 - `.env` 含明文密钥，**不要提交到 Git**，权限设为 `600`。
-- 上线前轮换从旧服务器拷贝出的全部密钥（企业微信自建应用 secret、企业邮 login_secret）。
+- 上线前轮换从旧服务器拷贝出的全部密钥（企业微信自建应用 secret、腾讯企业邮 login_secret、网易 `NETEASE_AUTH_CODE`）。
 - CAS 的 `service` URL（即 `PUBLIC_BASE_URL + LOGIN_PATH`）需在 CAS 服务端登记为可信；`CAS_BASE_URL`、`CAS_LOGIN_PATH`、`CAS_VALIDATE_PATH` 务必与本校 CAS 实际部署一致。
 - `/metrics` 与 `/readyz` 建议用 Nginx 拒绝外网访问，仅对内网监控开放（`/readyz` 每次探测都会真实请求上游）。
 - 建议配置 `TARGET_URL_ALLOW_HOSTS`（登录链接域名白名单），防止上游被劫持时发生开放重定向。

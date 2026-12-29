@@ -1,5 +1,33 @@
 # 变更记录
 
+## v3.8.0 — 网易企业邮箱接入（目标层）
+
+> 本版本为**功能扩展**版本：既有腾讯企业邮部署行为与全部指标完全不变，仅需把 `MAIL_TARGET` 切到 `netease` 并填写网易三件套即可启用网易企业邮箱单点登录。
+
+### 新增能力
+
+- **【目标层】新增网易企业邮箱实现 `neteaseExmailClient`**：依据《网易企业邮箱对外开放平台技术白皮书 V1.17》实现三步免密登录：
+  1. `POST /api/pub/token/ssoAuthToken`（公共头 `qiye-app-id` / `qiye-org-open-id` / `qiye-timestamp` / `qiye-nonce`，请求体 `appId` + `authCode` + `orgOpenId`）→ 换取 `ssoAuthToken`，复用 `tokenCache`（skew 提前过期 + singleflight 并发收敛）；
+  2. `POST /api/sso/ssoSign`（请求头 `qiye-sso-auth-token`，请求体 `accountName` + `domain`）→ 换取一次性 `sign` 与动态 `endpoint`；
+  3. 拼 `{endpoint}?sso_token={sign}&account_name={前缀}&domain={域名}` 并 302 跳转。
+  - `httpclient.go` 新增通用 `postJSON`（与 `getJSON` 共用 `doJSONRequest`，同样限制响应体大小、脱敏网络错误，请求头/请求体凭据绝不入错误日志）。
+  - 邮箱拆分 `strings.SplitN(mail, "@", 2)` 在 client 内部完成，对来源层与主流程透明；`ssoAuthTokenExpiredTime` 兼容毫秒/秒时间戳与相对秒数。
+  - `endpoint` 动态下发、不硬编码，纯主机名自动补 `https://`，拒绝非法 scheme / userinfo；最终仍由主流程 `validateLoginURL` + `TARGET_URL_ALLOW_HOSTS` 白名单把关。
+  - 实现 `targetProber`，`/readyz`（探测项名 `netease`）与启动预热自动探测 `ssoAuthToken`。
+  - `ssoSign` 首次业务失败时自动强制刷新 `ssoAuthToken` 重试 1 次（待真实凭据联调后可按网易错误码收敛重试条件）。
+
+### 配置与文档
+
+- 新增 `MAIL_TARGET=netease` 分支及 `NETEASE_APP_ID` / `NETEASE_AUTH_CODE` / `NETEASE_ORG_OPEN_ID` / 可选 `NETEASE_API_BASE`（默认 `https://api.qiye.163.com`）；必填项按 `MAIL_TARGET` 分支校验，`summary()` 脱敏展示网易应用标识、绝不输出 `authCode`。
+- **字段映射（已实测确认）**：企业微信 `biz_mail` 同时承载腾讯企业邮与外部网易企业邮箱账号，`WXWORK_MAIL_FIELD=biz_mail` 默认值无需改动；`email` 为个人邮箱，不参与 SSO。
+- `Makefile` `check-env` 按 `MAIL_TARGET` / `MAIL_RESOLVER` 分支精准校验必填项与占位符。
+- 同步更新 `.env.example`、`docs/00`（网易接入专节）、`docs/01`、`docs/02`（凭据准备）、`docs/03`（验收项）、`docs/04`（网易错误码速查）、`README.md`、`ROADMAP.md`（P1 标记完成）。`docs/05`、`docs/06` 仍仅留本地、不入库。
+
+### 验证
+
+- `gofmt -l .` 无输出、`go vet ./...` 通过、`go test -race ./...` 全绿、覆盖率 **87.0%**（v3.7.0 为 86.9%）。
+- 新增 `netease_exmail_test.go`：三步链路参数/请求头/请求体校验、token 缓存命中、失效刷新重试、并发首刷收敛、邮箱拆分、动态 endpoint 补协议与非法拒绝、TTL 三种单位、错误脱敏、以及 `runLoginTargetContract` 契约测试。
+
 ## v3.7.0 — 安全加固与可观测性补全
 
 > 本版本为**安全加固**版本：所有既有 Prometheus 指标名与 `stage` 取值保持不变，但有若干**行为变化**（限流超限由 `429` 改为 `302` 兜底、默认不再信任转发头、`/readyz` 增加缓存等），升级前请阅读 `docs/04` 的「6.3 v3.7.0 告警与行为迁移对照表」。

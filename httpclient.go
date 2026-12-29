@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -83,6 +84,27 @@ func sanitizeReqErr(err error, rawURL string) error {
 	return fmt.Errorf("请求 %s 失败: %w", redactURL(rawURL), err)
 }
 
+// postJSON 发起 JSON POST 请求并把响应解析到 dst。
+// 供网易企业邮箱开放平台等「POST + JSON 请求体 + 自定义请求头」接口使用。
+// headers 可携带鉴权头，payload 可携带凭据；二者绝不写入错误信息，
+// 出错时仅经 sanitizeReqErr 脱敏 URL（与 getJSON 保持同一安全基线）。
+func postJSON(ctx context.Context, client *http.Client, rawURL string, headers map[string]string, payload any, dst any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("序列化请求体失败: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("构造请求失败: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("Accept", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return doJSONRequest(client, rawURL, req, dst)
+}
+
 // getJSON 发起 GET 请求并把 JSON 响应解析到 dst。
 // 出错时返回包含接口名但不含任何密钥/令牌的可读错误。
 func getJSON(ctx context.Context, client *http.Client, rawURL string, dst interface{}) error {
@@ -91,7 +113,11 @@ func getJSON(ctx context.Context, client *http.Client, rawURL string, dst interf
 		return fmt.Errorf("构造请求失败: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	return doJSONRequest(client, rawURL, req, dst)
+}
 
+// doJSONRequest 执行请求并读取、解析 JSON 响应，限制响应体大小并脱敏网络错误。
+func doJSONRequest(client *http.Client, rawURL string, req *http.Request, dst any) error {
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("请求失败: %w", sanitizeReqErr(err, rawURL))

@@ -34,8 +34,8 @@ type targetProber interface {
 	probeToken(ctx context.Context) error
 }
 
-// newLoginTarget 按配置选择登录目标实现。
-// 新增目标（如网易企业邮）只需实现 LoginTarget 并在此注册，主流程无需改动。
+// newLoginTarget 按配置选择登录目标实现（当前支持 tencent / netease）。
+// 新增目标只需实现 LoginTarget 并在此注册，主流程无需改动。
 func newLoginTarget(cfg *Config, client *http.Client) (LoginTarget, error) {
 	switch cfg.MailTarget {
 	case "tencent", "": // 空值兜底为腾讯，兼容未显式配置 MAIL_TARGET 的旧部署
@@ -44,6 +44,17 @@ func newLoginTarget(cfg *Config, client *http.Client) (LoginTarget, error) {
 			cfg:     cfg,
 			cache:   &tokenCache{},
 			apiBase: defaultExmailAPIBase,
+		}, nil
+	case "netease":
+		apiBase := cfg.NeteaseAPIBase
+		if apiBase == "" {
+			apiBase = defaultNeteaseAPIBase
+		}
+		return &neteaseExmailClient{
+			client:  client,
+			cfg:     cfg,
+			cache:   &tokenCache{},
+			apiBase: apiBase,
 		}, nil
 	default:
 		return nil, fmt.Errorf("未注册的登录目标: %s", cfg.MailTarget)

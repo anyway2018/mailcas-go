@@ -19,8 +19,11 @@
 # 阈值说明：以下阈值按「单校、千级师生」场景给出，需按本校实际流量调整。
 # 指标含义见 docs/04-运维与故障排查.md 第 2.1 节。
 #
-# 【v3.6.0 指标兼容性】mailcas_sso_failure_total 的三个已知 stage
+# 【指标兼容性】mailcas_sso_failure_total 的三个已知 stage
 # （cas / resolve / get_login_url）取值与 v3.5.0 完全一致，本文件无需因版本升级调整。
+# v3.8.0 接入网易企业邮箱（MAIL_TARGET=netease）后，目标层失败仍计入 get_login_url，
+# 认证层仍为 cas，因此本文件无需改动；/readyz 的目标探测项名称会由 tencent 变为 netease，
+# 但告警不依赖 checks[].name，只判断顶层 ready（见 docs/04）。
 # 若将来接入新认证协议（如 OIDC），认证环节 stage 会变为该协议的 Name()，
 # 新增的 stage 会被自动输出，无需修改本文件即可被 rate() 覆盖。
 
@@ -73,7 +76,8 @@ groups:
           summary: "换取免密登录链接失败激增（{{ $labels.school }}）"
           description: >-
             近 5 分钟失败速率 {{ $value | printf "%.2f" }} 次/秒。
-            通常为企业邮凭据失效或账号异常，会直接导致用户无法进入邮箱。
+            通常为企业邮凭据失效或账号异常，会直接导致用户无法进入邮箱
+            （网易模式还包括 ssoAuthToken / ssoSign 失败与动态 endpoint 未加白名单）。
             v3.7.0 起还包含「login_url 未通过 TARGET_URL_ALLOW_HOSTS 白名单校验」，
             请结合日志关键词「login_url 校验失败」区分。
 

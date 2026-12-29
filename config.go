@@ -25,7 +25,7 @@ type Config struct {
 
 	MailResolver string // 身份->邮箱映射来源，支持 "wecom"（企业微信通讯录）与 "cas"（CAS 属性直取）
 
-	MailTarget string // 登录目标，支持 "tencent"（腾讯企业邮）；预留 netease（网易企业邮）
+	MailTarget string // 登录目标，支持 "tencent"（腾讯企业邮）与 "netease"（网易企业邮箱）
 
 	AuthProvider string // 身份认证协议，支持 "cas"；预留 oidc / saml
 
@@ -36,8 +36,13 @@ type Config struct {
 	WecomUserIDTemplate string // 工号到企业微信 userid 的模板，'{uid}' 代表 CAS 工号
 	WecomMailField      string // 从通讯录成员取哪个邮箱字段：biz_mail / email
 
-	ExmailCorpID string // 腾讯企业邮 corpid
-	ExmailSecret string // 企业邮 login_secret（用于 get_login_url）
+	ExmailCorpID string // 腾讯企业邮 corpid（仅 MAIL_TARGET=tencent 需要）
+	ExmailSecret string // 企业邮 login_secret（用于 get_login_url，仅 MAIL_TARGET=tencent 需要）
+
+	NeteaseAppID     string // 网易开放平台 appId（仅 MAIL_TARGET=netease 需要）
+	NeteaseAuthCode  string // 网易开放平台 authCode（仅 MAIL_TARGET=netease 需要）
+	NeteaseOrgOpenID string // 网易开放平台 orgOpenId（仅 MAIL_TARGET=netease 需要）
+	NeteaseAPIBase   string // 网易开放平台 API 基址，空值用默认 defaultNeteaseAPIBase
 
 	FallbackURL    string        // 任何环节失败时的兜底跳转地址
 	HTTPTimeout    time.Duration // 单次上游 HTTP 请求超时
@@ -95,6 +100,10 @@ func loadConfig() (*Config, error) {
 		WecomMailField:      strings.ToLower(getEnv("WXWORK_MAIL_FIELD", "biz_mail")),
 		ExmailCorpID:        getEnv("EXMAIL_CORPID", ""),
 		ExmailSecret:        getEnv("EXMAIL_LOGIN_SECRET", ""),
+		NeteaseAppID:        getEnv("NETEASE_APP_ID", ""),
+		NeteaseAuthCode:     getEnv("NETEASE_AUTH_CODE", ""),
+		NeteaseOrgOpenID:    getEnv("NETEASE_ORG_OPEN_ID", ""),
+		NeteaseAPIBase:      strings.TrimRight(getEnv("NETEASE_API_BASE", ""), "/"),
 		FallbackURL:         getEnv("FALLBACK_URL", ""),
 		LogLevel:            strings.ToLower(getEnv("LOG_LEVEL", "info")),
 	}
@@ -146,18 +155,40 @@ func loadConfig() (*Config, error) {
 		}
 	}
 
+	// 登录目标与认证协议白名单校验（先于必填项校验，避免非法目标被误报为缺少凭据）
+	switch cfg.MailTarget {
+	case "tencent", "netease":
+	default:
+		return nil, fmt.Errorf("不支持的 MAIL_TARGET=%q，仅支持 tencent / netease", cfg.MailTarget)
+	}
+	switch cfg.AuthProvider {
+	case "cas":
+	default:
+		return nil, fmt.Errorf("不支持的 AUTH_PROVIDER=%q，目前仅支持 cas（OIDC / SAML 扩展分析见 ROADMAP.md）", cfg.AuthProvider)
+	}
+
 	// 必填项校验：缺失则启动失败（fail fast），避免带着空密钥或误连默认学校上线。
-	// 企业微信密钥仅在 MAIL_RESOLVER=wecom 时必填；cas 模式由 CAS 属性直接提供邮箱，无需企业微信。
+	// 凭据按「映射来源」与「登录目标」分支要求：
+	//   - 企业微信密钥仅在 MAIL_RESOLVER=wecom 时必填；cas 模式由 CAS 属性直接提供邮箱；
+	//   - 腾讯企业邮密钥仅在 MAIL_TARGET=tencent 时必填；
+	//   - 网易开放平台三件套仅在 MAIL_TARGET=netease 时必填。
 	required := map[string]string{
-		"PUBLIC_BASE_URL":     cfg.PublicBaseURL,
-		"CAS_BASE_URL":        cfg.CASBaseURL,
-		"FALLBACK_URL":        cfg.FallbackURL,
-		"EXMAIL_CORPID":       cfg.ExmailCorpID,
-		"EXMAIL_LOGIN_SECRET": cfg.ExmailSecret,
+		"PUBLIC_BASE_URL": cfg.PublicBaseURL,
+		"CAS_BASE_URL":    cfg.CASBaseURL,
+		"FALLBACK_URL":    cfg.FallbackURL,
 	}
 	if cfg.MailResolver == "wecom" {
 		required["WXWORK_CORPID"] = cfg.WecomCorpID
 		required["WXWORK_CONTACT_SECRET"] = cfg.WecomSecret
+	}
+	switch cfg.MailTarget {
+	case "tencent":
+		required["EXMAIL_CORPID"] = cfg.ExmailCorpID
+		required["EXMAIL_LOGIN_SECRET"] = cfg.ExmailSecret
+	case "netease":
+		required["NETEASE_APP_ID"] = cfg.NeteaseAppID
+		required["NETEASE_AUTH_CODE"] = cfg.NeteaseAuthCode
+		required["NETEASE_ORG_OPEN_ID"] = cfg.NeteaseOrgOpenID
 	}
 	for name, val := range required {
 		if val == "" {
@@ -166,11 +197,15 @@ func loadConfig() (*Config, error) {
 	}
 
 	// URL 格式校验：必须是可解析的绝对 http/https URL
-	for name, val := range map[string]string{
+	urlFields := map[string]string{
 		"PUBLIC_BASE_URL": cfg.PublicBaseURL,
 		"CAS_BASE_URL":    cfg.CASBaseURL,
 		"FALLBACK_URL":    cfg.FallbackURL,
-	} {
+	}
+	if cfg.NeteaseAPIBase != "" {
+		urlFields["NETEASE_API_BASE"] = cfg.NeteaseAPIBase
+	}
+	for name, val := range urlFields {
 		if err := validateHTTPURL(name, val); err != nil {
 			return nil, err
 		}
@@ -215,17 +250,6 @@ func loadConfig() (*Config, error) {
 		return nil, fmt.Errorf("不支持的 LOG_LEVEL=%q", cfg.LogLevel)
 	}
 
-	// 登录目标与认证协议白名单校验（当前各仅一个实现，接口已就绪便于后续扩展）
-	switch cfg.MailTarget {
-	case "tencent":
-	default:
-		return nil, fmt.Errorf("不支持的 MAIL_TARGET=%q，目前仅支持 tencent（网易企业邮接入方案见 ROADMAP.md）", cfg.MailTarget)
-	}
-	switch cfg.AuthProvider {
-	case "cas":
-	default:
-		return nil, fmt.Errorf("不支持的 AUTH_PROVIDER=%q，目前仅支持 cas（OIDC / SAML 扩展分析见 ROADMAP.md）", cfg.AuthProvider)
-	}
 	return cfg, nil
 }
 
@@ -325,7 +349,6 @@ func (c *Config) summary() []any {
 		"resolver", c.MailResolver,
 		"mail_target", c.MailTarget,
 		"fallback_url", c.FallbackURL,
-		"exmail_corpid", maskID(c.ExmailCorpID),
 		"http_timeout", c.HTTPTimeout.String(),
 		"token_cache_skew", c.TokenCacheSkew.String(),
 		"log_level", c.LogLevel,
@@ -341,6 +364,19 @@ func (c *Config) summary() []any {
 	)
 	if len(c.TargetURLAllowHosts) > 0 {
 		fields = append(fields, "target_url_allow_hosts", strings.Join(c.TargetURLAllowHosts, ","))
+	}
+	// 目标侧凭据仅输出脱敏后的应用标识，绝不输出 secret / authCode
+	switch c.MailTarget {
+	case "netease":
+		fields = append(fields,
+			"netease_app_id", maskID(c.NeteaseAppID),
+			"netease_org_open_id", maskID(c.NeteaseOrgOpenID),
+		)
+		if c.NeteaseAPIBase != "" {
+			fields = append(fields, "netease_api_base", c.NeteaseAPIBase)
+		}
+	default: // tencent 或空（兜底）
+		fields = append(fields, "exmail_corpid", maskID(c.ExmailCorpID))
 	}
 	if c.MailResolver == "cas" {
 		fields = append(fields, "cas_mail_attribute", strings.Join(c.CASMailAttributes, ","))
@@ -379,9 +415,13 @@ func (c *Config) startupWarnings() []string {
 	if strings.HasPrefix(c.FallbackURL, "http://") {
 		warns = append(warns, "FALLBACK_URL 使用 http://：兜底跳转为明文，建议改为 https://")
 	}
+	if c.MailTarget == "netease" && strings.HasPrefix(c.NeteaseAPIBase, "http://") {
+		warns = append(warns, "NETEASE_API_BASE 使用 http://：网易 ssoAuthToken / ssoSign 请求与辅助凭证将以明文传输")
+	}
 	if len(c.TargetURLAllowHosts) == 0 {
 		warns = append(warns, "未配置 TARGET_URL_ALLOW_HOSTS：登录目标返回的 login_url 只做基本 URL 校验，"+
-			"未做域名白名单限制；建议按本校企业邮域名配置以防上游被劫持时发生开放重定向")
+			"未做域名白名单限制；建议按本校企业邮域名配置以防上游被劫持时发生开放重定向"+
+			"（网易模式下 endpoint 由 ssoSign 动态下发，请先把实际返回的入口域名加入白名单）")
 	}
 	if c.RateLimitRPS == 0 {
 		warns = append(warns, "已关闭应用层限流（RATE_LIMIT_RPS=0）：请确认已由前置 Nginx 或网络层提供等效防护")

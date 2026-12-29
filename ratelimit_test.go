@@ -314,7 +314,14 @@ func TestFactories(t *testing.T) {
 		if err != nil || tg.Name() != "tencent" {
 			t.Fatalf("tencent 应返回 exmailClient: name=%v err=%v", tg, err)
 		}
-		if _, err := newLoginTarget(&Config{MailTarget: "netease"}, client); err == nil {
+		tg, err = newLoginTarget(&Config{MailTarget: "netease"}, client)
+		if err != nil || tg.Name() != "netease" {
+			t.Fatalf("netease 应返回 neteaseExmailClient: name=%v err=%v", tg, err)
+		}
+		if _, ok := tg.(*neteaseExmailClient); !ok {
+			t.Fatalf("netease 应返回 neteaseExmailClient，实际 %T", tg)
+		}
+		if _, err := newLoginTarget(&Config{MailTarget: "unknown"}, client); err == nil {
 			t.Fatal("未注册目标应报错")
 		}
 	})

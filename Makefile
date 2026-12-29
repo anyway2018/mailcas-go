@@ -64,31 +64,30 @@ ssl-setup:
 ssl-renew:
 	./scripts/ssl-renew.sh
 
-## 检查 .env 必填项是否已填写（不含真实密钥校验）
+## 检查 .env 必填项是否已填写（按当前 MAIL_TARGET / MAIL_RESOLVER 分支，不含真实密钥校验）
 check-env:
 	@test -f .env || { echo "缺少 .env，请先 cp .env.example .env"; exit 1; }
-	@for k in PUBLIC_BASE_URL CAS_BASE_URL FALLBACK_URL EXMAIL_CORPID EXMAIL_LOGIN_SECRET; do \
-	  grep -qE "^$$k=.+" .env || { echo "缺少必填项 $$k"; exit 1; }; \
-	done
-	@resolver=$$(grep -E '^MAIL_RESOLVER=' .env | cut -d= -f2 | tr '[:upper:]' '[:lower:]'); \
-	  resolver=$${resolver:-wecom}; \
-	  if [ "$$resolver" = "wecom" ]; then \
-	    for k in WXWORK_CORPID WXWORK_CONTACT_SECRET; do \
-	      grep -qE "^$$k=.+" .env || { echo "wecom 模式缺少必填项 $$k"; exit 1; }; \
-	    done; \
-	  elif [ "$$resolver" = "cas" ]; then \
-	    grep -qE '^CAS_VALIDATE_PATH=.*p3/serviceValidate' .env || \
-	      echo "提示：cas 模式建议使用 CAS 3.0 属性端点 CAS_VALIDATE_PATH=.../p3/serviceValidate 以返回 email 属性"; \
-	  else \
-	    echo "不支持的 MAIL_RESOLVER=$$resolver（仅支持 wecom / cas）"; exit 1; \
-	  fi
-	@if grep -qE '^([A-Z_]+)=请填写' .env; then echo ".env 中仍有「请填写」占位符，请先填真实值"; exit 1; fi
-	@if grep -qE '^EXMAIL_CORPID=ww_xxxx' .env; then echo ".env 中 EXMAIL_CORPID 仍为占位符 ww_xxxxxxxxxxxx，请填写真实 corpid"; exit 1; fi
-	@resolver=$$(grep -E '^MAIL_RESOLVER=' .env | cut -d= -f2 | tr '[:upper:]' '[:lower:]'); \
-	  if [ "$${resolver:-wecom}" = "wecom" ] && grep -qE '^WXWORK_CORPID=ww_xxxx' .env; then \
-	    echo ".env 中 WXWORK_CORPID 仍为占位符 ww_xxxxxxxxxxxx，请填写真实 corpid（或改用 MAIL_RESOLVER=cas 免企业微信）"; exit 1; \
-	  fi
-	@echo "必填项检查通过"
+	@set -a; . ./.env; set +a; \
+	  check_key() { \
+	    val=$$(printenv "$$1"); \
+	    if [ -z "$$val" ]; then echo "缺少必填项 $$1"; exit 1; fi; \
+	    case "$$val" in \
+	      请填写*|ww_xxxxxxxxxxxx) echo ".env 中 $$1 仍为占位符，请填写真实值"; exit 1 ;; \
+	    esac; \
+	  }; \
+	  for k in PUBLIC_BASE_URL CAS_BASE_URL FALLBACK_URL; do check_key "$$k"; done; \
+	  case "$${MAIL_TARGET:-tencent}" in \
+	    tencent) for k in EXMAIL_CORPID EXMAIL_LOGIN_SECRET; do check_key "$$k"; done ;; \
+	    netease) for k in NETEASE_APP_ID NETEASE_AUTH_CODE NETEASE_ORG_OPEN_ID; do check_key "$$k"; done ;; \
+	    *) echo "不支持的 MAIL_TARGET=$${MAIL_TARGET}（仅支持 tencent / netease）"; exit 1 ;; \
+	  esac; \
+	  case "$${MAIL_RESOLVER:-wecom}" in \
+	    wecom) for k in WXWORK_CORPID WXWORK_CONTACT_SECRET; do check_key "$$k"; done ;; \
+	    cas) grep -qE '^CAS_VALIDATE_PATH=.*p3/serviceValidate' .env || \
+	      echo "提示：cas 模式建议使用 CAS 3.0 属性端点 CAS_VALIDATE_PATH=.../p3/serviceValidate 以返回 email 属性" ;; \
+	    *) echo "不支持的 MAIL_RESOLVER=$${MAIL_RESOLVER}（仅支持 wecom / cas）"; exit 1 ;; \
+	  esac; \
+	  echo "必填项检查通过"
 
 ## 清理编译产物
 clean:

@@ -25,9 +25,10 @@ func setValidConfig(t *testing.T) {
 	}
 	for _, k := range []string{
 		"SCHOOL_NAME", "LISTEN_ADDR", "LOGIN_PATH", "CAS_LOGIN_PATH",
-		"CAS_VALIDATE_PATH", "MAIL_RESOLVER", "WXWORK_USERID_TEMPLATE",
+		"CAS_VALIDATE_PATH", "MAIL_RESOLVER", "MAIL_TARGET", "WXWORK_USERID_TEMPLATE",
 		"WXWORK_MAIL_FIELD", "HTTP_TIMEOUT_SEC", "TOKEN_CACHE_SKEW_SEC", "LOG_LEVEL",
 		"TRUST_PROXY", "READYZ_CACHE_SEC", "TARGET_URL_ALLOW_HOSTS",
+		"NETEASE_APP_ID", "NETEASE_AUTH_CODE", "NETEASE_ORG_OPEN_ID", "NETEASE_API_BASE",
 	} {
 		t.Setenv(k, "")
 	}
@@ -64,6 +65,7 @@ func TestLoadConfigNoSchoolDefaults(t *testing.T) {
 		"CAS_VALIDATE_PATH", "MAIL_RESOLVER", "WXWORK_USERID_TEMPLATE",
 		"WXWORK_MAIL_FIELD", "HTTP_TIMEOUT_SEC", "TOKEN_CACHE_SKEW_SEC", "LOG_LEVEL",
 		"TRUST_PROXY", "READYZ_CACHE_SEC", "TARGET_URL_ALLOW_HOSTS",
+		"MAIL_TARGET", "NETEASE_APP_ID", "NETEASE_AUTH_CODE", "NETEASE_ORG_OPEN_ID", "NETEASE_API_BASE",
 	} {
 		t.Setenv(k, "")
 	}
@@ -313,5 +315,88 @@ func TestMaskID(t *testing.T) {
 	got := maskID("ww0123456789abcdef")
 	if got != "ww01"+"****"+"cdef" {
 		t.Fatalf("长 id 脱敏不符: %q", got)
+	}
+}
+
+// TestLoadConfigNeteaseTarget 验证网易目标模式的条件必填项与校验。
+func TestLoadConfigNeteaseTarget(t *testing.T) {
+	setValidConfig(t)
+	t.Setenv("MAIL_TARGET", "netease")
+	t.Setenv("EXMAIL_CORPID", "")
+	t.Setenv("EXMAIL_LOGIN_SECRET", "")
+	t.Setenv("NETEASE_APP_ID", "netease_app_1234")
+	t.Setenv("NETEASE_AUTH_CODE", "netease_auth_secret")
+	t.Setenv("NETEASE_ORG_OPEN_ID", "netease_org_5678")
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("netease 模式不应要求腾讯企业邮密钥，实际失败: %v", err)
+	}
+	if cfg.MailTarget != "netease" || cfg.NeteaseAPIBase != "" {
+		t.Fatalf("netease 配置加载不符: %+v", cfg)
+	}
+
+	// summary 必须脱敏，不含 authCode 与完整 appId/orgOpenId
+	text := summaryText(cfg)
+	for _, s := range []string{"netease_auth_secret", "netease_app_1234", "netease_org_5678"} {
+		if strings.Contains(text, s) {
+			t.Fatalf("配置摘要泄露了网易凭据 %q: %s", s, text)
+		}
+	}
+	if !strings.Contains(text, "netease_app_id") || !strings.Contains(text, "netease_org_open_id") {
+		t.Errorf("摘要应包含脱敏后的网易标识: %s", text)
+	}
+	if strings.Contains(text, "exmail_corpid") {
+		t.Errorf("netease 模式摘要不应含 exmail_corpid: %s", text)
+	}
+
+	// 三件套任一缺失都必须拒绝启动
+	for _, key := range []string{"NETEASE_APP_ID", "NETEASE_AUTH_CODE", "NETEASE_ORG_OPEN_ID"} {
+		t.Run("missing_"+key, func(t *testing.T) {
+			setValidConfig(t)
+			t.Setenv("MAIL_TARGET", "netease")
+			t.Setenv("EXMAIL_CORPID", "")
+			t.Setenv("EXMAIL_LOGIN_SECRET", "")
+			t.Setenv("NETEASE_APP_ID", "netease_app_1234")
+			t.Setenv("NETEASE_AUTH_CODE", "netease_auth_secret")
+			t.Setenv("NETEASE_ORG_OPEN_ID", "netease_org_5678")
+			t.Setenv(key, "")
+			if _, err := loadConfig(); err == nil {
+				t.Fatalf("缺少 %s 应拒绝启动", key)
+			}
+		})
+	}
+
+	// 自定义 API 基址：合法则去尾斜杠，非法则拒绝
+	t.Setenv("NETEASE_API_BASE", "https://qiye.163.com/api/")
+	cfg, err = loadConfig()
+	if err != nil || cfg.NeteaseAPIBase != "https://qiye.163.com/api" {
+		t.Fatalf("合法 NETEASE_API_BASE 处理失败: base=%q err=%v", cfg.NeteaseAPIBase, err)
+	}
+	t.Setenv("NETEASE_API_BASE", "qiye.163.com")
+	if _, err := loadConfig(); err == nil {
+		t.Fatalf("NETEASE_API_BASE 缺少协议应拒绝启动")
+	}
+
+	// 明文 http API 基址应触发启动告警
+	t.Setenv("NETEASE_API_BASE", "http://qiye.163.com/api")
+	cfg, err = loadConfig()
+	if err != nil {
+		t.Fatalf("http 基址仅告警不阻断启动: %v", err)
+	}
+	found := false
+	for _, w := range cfg.startupWarnings() {
+		if strings.Contains(w, "NETEASE_API_BASE") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("NETEASE_API_BASE=http:// 应产生启动告警")
+	}
+
+	// 非法 MAIL_TARGET 必须拒绝启动
+	t.Setenv("MAIL_TARGET", "unknown")
+	if _, err := loadConfig(); err == nil {
+		t.Fatalf("未知 MAIL_TARGET 应拒绝启动")
 	}
 }
