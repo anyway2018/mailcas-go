@@ -98,7 +98,7 @@ func TestLookupCASAttrCaseInsensitive(t *testing.T) {
 
 // TestCASAttrResolver 覆盖 cas 模式的邮箱解析：候选属性优先级、大小写、缺失与非法格式。
 func TestCASAttrResolver(t *testing.T) {
-	r := &casAttrResolver{mailAttrs: []string{"email", "mail"}}
+	r := &attrResolver{mailAttrs: []string{"email", "mail"}}
 
 	info, err := r.Resolve(context.Background(), Identity{
 		UID: "24548", Attributes: map[string]string{"email": "shi@example.edu.cn", "displayName": "石老师"},

@@ -85,7 +85,7 @@ check-env:
 	    echo "提示：建议使用 CAS 3.0 属性端点 CAS_VALIDATE_PATH=.../p3/serviceValidate 以返回 email 属性"; \
 	  echo "必填项检查通过"
 
-## 不起服务校验配置并试连上游（CAS + 登录目标），部署前自检用
+## 不起服务校验配置并试连上游（认证中心 + 登录目标），部署前自检用
 check-config:
 	@test -f .env || { echo "缺少 .env，请先 cp .env.example .env"; exit 1; }
 	@set -a; . ./.env; set +a; $(GO) run . --check-config

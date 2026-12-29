@@ -11,7 +11,7 @@ import (
 
 // readyCheck 描述一次就绪探测的单项结果。
 type readyCheck struct {
-	// Name 是依赖名，取自各层实现的 Name()：认证层（cas）、目标层（tencent / netease）。
+	// Name 是依赖名，取自各层实现的 Name()：认证层（cas / oidc / ...）、目标层（tencent / netease）。
 	// 接入新协议/新目标后名称会随之变化，告警规则请勿硬编码。
 	Name string `json:"name"`
 	OK   bool   `json:"ok"`
@@ -85,7 +85,7 @@ func (c *readyCache) finish(checks []readyCheck, ready bool) {
 
 // handleReadyz 是深度就绪探测端点（/readyz），供负载均衡、K8s readinessProbe
 // 与告警使用。与 /healthz 的「进程存活」不同，它探测上游依赖是否可用：
-//   - CAS：校验端点可达（发起轻量请求，不消耗真实 ST 票据）
+//   - 认证中心：由 authProber 探测可达性（实现未注册该接口时跳过）
 //   - 登录目标：能否获取目标侧凭据（如企业邮 access_token）
 //
 // 全部依赖就绪时返回 200 + JSON；任一依赖异常返回 503 + JSON（标明哪个依赖失败）。
@@ -187,37 +187,30 @@ func (s *server) probeReady(ctx context.Context) (checks []readyCheck, ready boo
 }
 
 // readyChecks 汇总各上游依赖的就绪状态。
+// /readyz、--check-config 与启动预热共用本函数及 checkAuthReady 的探测逻辑。
 func (s *server) readyChecks(ctx context.Context) []readyCheck {
 	checks := make([]readyCheck, 0, 2)
-	checks = append(checks, s.checkCASReady(ctx))
+	checks = append(checks, s.checkAuthReady(ctx))
 	checks = append(checks, s.checkTargetReady(ctx))
 	return checks
 }
 
-// checkCASReady 探测 CAS 校验端点可达性。
-// 用不带 ticket 的 GET 探测（多数 CAS 会返回 400/500 或错误 XML，但能证明
-// 端点可达且 TLS 握手成功），只要请求能发出并收到 HTTP 响应即视为「就绪」；
-// 连接失败/超时才判为不就绪。不校验具体响应语义，避免误判 CAS 的各类错误页。
-//
-// 已知局限：本方法直接使用 CAS 配置构造探测 URL，因此仅适用于 CAS 认证实现。
-// 接入 OIDC / SAML 时，应把「认证中心可达性探测」下沉为 Authenticator 的可选接口
-// （类似 targetProber），而非在此硬编码协议细节（见 ROADMAP.md）。
-func (s *server) checkCASReady(ctx context.Context) readyCheck {
-	name := "cas"
+// checkAuthReady 探测认证中心可达性。
+// 认证实现 authProber 可选接口时主动探测；未实现（如前置网关 Header 透传、
+// 无需外部上游的实现）视为就绪，不视为故障，与 checkTargetReady 的处理对称。
+// 探测细节完全由各认证实现封装，本函数不含任何协议特定的 URL 构造。
+func (s *server) checkAuthReady(ctx context.Context) readyCheck {
+	name := "auth"
 	if s.auth != nil {
 		name = s.auth.Name()
 	}
-	u := s.cfg.CASBaseURL + s.cfg.CASValidatePath
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return readyCheck{Name: name, OK: false, Detail: "构造探测请求失败"}
+	p, ok := s.auth.(authProber)
+	if !ok {
+		return readyCheck{Name: name, OK: true}
 	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return readyCheck{Name: name, OK: false, Detail: sanitizeReqErr(err, u).Error()}
+	if err := p.probeAuth(ctx); err != nil {
+		return readyCheck{Name: name, OK: false, Detail: err.Error()}
 	}
-	resp.Body.Close()
-	// 收到任意 HTTP 响应（含 4xx/5xx）都说明端点可达，仅连接层失败才算不就绪。
 	return readyCheck{Name: name, OK: true}
 }
 

@@ -25,17 +25,17 @@ func TestCheckConfigReadyAllOK(t *testing.T) {
 	defer mock.Close()
 
 	cfg := &Config{
-		SchoolName:        "example",
-		PublicBaseURL:     "https://mailcas.example.edu.cn",
-		LoginPath:         "/login",
-		CASBaseURL:        mock.URL,
-		CASValidatePath:   "/serviceValidate",
-		CASMailAttributes: []string{"email", "mail"},
-		ExmailCorpID:      "ww_exmail",
-		ExmailSecret:      "s2",
-		FallbackURL:       "https://mail.example.edu.cn/",
-		HTTPTimeout:       2 * time.Second,
-		TokenCacheSkew:    200 * time.Second,
+		SchoolName:      "example",
+		PublicBaseURL:   "https://mailcas.example.edu.cn",
+		LoginPath:       "/login",
+		CASBaseURL:      mock.URL,
+		CASValidatePath: "/serviceValidate",
+		MailAttributes:  []string{"email", "mail"},
+		ExmailCorpID:    "ww_exmail",
+		ExmailSecret:    "s2",
+		FallbackURL:     "https://mail.example.edu.cn/",
+		HTTPTimeout:     2 * time.Second,
+		TokenCacheSkew:  200 * time.Second,
 	}
 	client := newHTTPClient(cfg.HTTPTimeout)
 	s := &server{
@@ -60,16 +60,16 @@ func TestCheckConfigReadyAllOK(t *testing.T) {
 
 func TestCheckConfigReadyUpstreamDown(t *testing.T) {
 	cfg := &Config{
-		PublicBaseURL:     "https://mailcas.example.edu.cn",
-		LoginPath:         "/login",
-		CASBaseURL:        "http://127.0.0.1:1", // 立即连接拒绝
-		CASValidatePath:   "/serviceValidate",
-		CASMailAttributes: []string{"email"},
-		ExmailCorpID:      "ww_exmail",
-		ExmailSecret:      "s2",
-		FallbackURL:       "https://mail.example.edu.cn/",
-		HTTPTimeout:       time.Second,
-		TokenCacheSkew:    200 * time.Second,
+		PublicBaseURL:   "https://mailcas.example.edu.cn",
+		LoginPath:       "/login",
+		CASBaseURL:      "http://127.0.0.1:1", // 立即连接拒绝
+		CASValidatePath: "/serviceValidate",
+		MailAttributes:  []string{"email"},
+		ExmailCorpID:    "ww_exmail",
+		ExmailSecret:    "s2",
+		FallbackURL:     "https://mail.example.edu.cn/",
+		HTTPTimeout:     time.Second,
+		TokenCacheSkew:  200 * time.Second,
 	}
 	client := newHTTPClient(cfg.HTTPTimeout)
 	s := &server{
@@ -92,16 +92,16 @@ func TestCheckConfigReadyUpstreamDown(t *testing.T) {
 func TestRunCheckConfigUsesRealFactories(t *testing.T) {
 	// 仅验证工厂路径可被正常构造并运行（上游不可达时应判失败，而非 panic）。
 	cfg := &Config{
-		PublicBaseURL:     "https://mailcas.example.edu.cn",
-		LoginPath:         "/login",
-		CASBaseURL:        "http://127.0.0.1:1",
-		CASValidatePath:   "/serviceValidate",
-		CASMailAttributes: []string{"email"},
-		ExmailCorpID:      "ww_exmail",
-		ExmailSecret:      "s2",
-		FallbackURL:       "https://mail.example.edu.cn/",
-		HTTPTimeout:       time.Second,
-		TokenCacheSkew:    200 * time.Second,
+		PublicBaseURL:   "https://mailcas.example.edu.cn",
+		LoginPath:       "/login",
+		CASBaseURL:      "http://127.0.0.1:1",
+		CASValidatePath: "/serviceValidate",
+		MailAttributes:  []string{"email"},
+		ExmailCorpID:    "ww_exmail",
+		ExmailSecret:    "s2",
+		FallbackURL:     "https://mail.example.edu.cn/",
+		HTTPTimeout:     time.Second,
+		TokenCacheSkew:  200 * time.Second,
 	}
 	var out bytes.Buffer
 	ok := runCheckConfig(cfg, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), &out)

@@ -17,7 +17,7 @@ func newWarmupServer(t *testing.T, target LoginTarget, cfg *Config) *server {
 		cfg:      cfg,
 		client:   client,
 		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: []string{"email"}},
+		resolver: &attrResolver{mailAttrs: []string{"email"}},
 		target:   target,
 		metrics:  newMetrics(),
 		logger:   newLogger("error"),

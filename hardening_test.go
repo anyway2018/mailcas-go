@@ -88,7 +88,7 @@ func TestLoginFlowRejectsDisallowedLoginURL(t *testing.T) {
 		LoginPath:           "/login",
 		CASBaseURL:          mock.URL,
 		CASValidatePath:     "/serviceValidate",
-		CASMailAttributes:   []string{"email"},
+		MailAttributes:      []string{"email"},
 		FallbackURL:         "https://mail.example.edu.cn/",
 		HTTPTimeout:         5 * time.Second,
 		TargetURLAllowHosts: []string{"exmail.example.edu.cn"},
@@ -98,7 +98,7 @@ func TestLoginFlowRejectsDisallowedLoginURL(t *testing.T) {
 		cfg:      cfg,
 		client:   client,
 		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: cfg.CASMailAttributes},
+		resolver: &attrResolver{mailAttrs: cfg.MailAttributes},
 		target:   fixedURLTarget{name: "evil", url: "https://evil.example.com/sso?code=ONCE"},
 		metrics:  newMetrics(),
 		logger:   newLogger("error"),
@@ -288,7 +288,7 @@ func TestReadyzProbePanicDoesNotWedge(t *testing.T) {
 		cfg:      cfg,
 		client:   nil, // 故意为 nil：探测时会触发 panic
 		auth:     &casAuthenticator{cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: []string{"email"}},
+		resolver: &attrResolver{mailAttrs: []string{"email"}},
 		target:   stubTarget{},
 		logger:   newLogger("error"),
 	}
@@ -336,7 +336,7 @@ func TestReadyzConcurrentProbesMerged(t *testing.T) {
 		cfg:      cfg,
 		client:   newHTTPClient(cfg.HTTPTimeout),
 		auth:     &casAuthenticator{client: newHTTPClient(cfg.HTTPTimeout), cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: []string{"email"}},
+		resolver: &attrResolver{mailAttrs: []string{"email"}},
 		target:   stubTarget{},
 		logger:   newLogger("error"),
 	}

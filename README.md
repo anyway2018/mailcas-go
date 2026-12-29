@@ -8,13 +8,13 @@
 
 > 用户点击单点链接 → 校验学校 CAS 票据拿到身份与 CAS 3.0 属性 → 从属性中取「电子邮箱」账号 → 按 `MAIL_TARGET` 换取腾讯企业邮或网易企业邮箱的一次性免密链接 → 302 跳转进邮箱。
 
-**适用场景**：任何使用 CAS 统一身份认证、并使用腾讯企业邮或网易企业邮箱的学校。邮箱账号统一由 CAS 3.0 属性提供（`CAS_MAIL_ATTRIBUTE`），无需企业微信通讯录或任何外部目录凭据；目标邮箱平台通过 `MAIL_TARGET` 切换。每所学校下载本项目后，在**自己的一台服务器**上用 `docker compose` 独立部署一个实例，只需改 `.env`、不需要改代码。
+**适用场景**：任何使用 CAS 统一身份认证、并使用腾讯企业邮或网易企业邮箱的学校。邮箱账号统一由 CAS 3.0 属性提供（`MAIL_ATTRIBUTE`），无需企业微信通讯录或任何外部目录凭据；目标邮箱平台通过 `MAIL_TARGET` 切换。每所学校下载本项目后，在**自己的一台服务器**上用 `docker compose` 独立部署一个实例，只需改 `.env`、不需要改代码。
 
 ## 核心特性
 
 - **零代码接入**：全部学校差异（CAS 地址与路径、回调路由、身份→邮箱映射、兜底地址、超时）都通过环境变量配置，代码不含任何学校专属默认值。
 - **三层可插拔架构**：认证层 `Authenticator` / 来源层 `MailResolver` / 目标层 `LoginTarget` 各有接口与工厂，接入新认证协议、新邮箱来源、新登录目标均无需改动主流程；配套契约测试让第三方实现可自证合规。
-- **CAS 属性直取邮箱**：来源层固定从 CAS 3.0 属性端点（`CAS_VALIDATE_PATH`）取「电子邮箱」，无需企业微信通讯录或任何外部目录凭据；属性名可由 `CAS_MAIL_ATTRIBUTE` 配置。
+- **认证属性直取邮箱**：来源层从协议中立的 `Identity.Attributes` 取「电子邮箱」（CAS 场景由 `CAS_VALIDATE_PATH` 指向 CAS 3.0 属性端点），无需企业微信通讯录或任何外部目录凭据；属性名由 `MAIL_ATTRIBUTE` 配置（兼容旧别名 `CAS_MAIL_ATTRIBUTE`）。
 - **两种登录目标**：`MAIL_TARGET=tencent`（腾讯企业邮 `get_login_url`）/ `MAIL_TARGET=netease`（网易企业邮箱三步换签名 `ssoAuthToken` + `ssoSign` + 拼一次性 URL，邮箱拆分与动态 `endpoint` 自动处理）。无论目标是谁，邮箱账号均来自 CAS 属性。
 - **纯标准库**：`go.mod` 无任何第三方依赖，单二进制 + 单容器，适合学校内网离线编译与部署。
 - **无状态、不落库**：token 仅缓存在进程内存，无 MySQL / Redis 依赖；重启即重新取 token（启动时主动预热一次，避免首个请求冷启动）。
@@ -57,7 +57,7 @@ curl http://127.0.0.1:8080/metrics   # 查看指标与 mailcas_build_info
   └─ 带 ticket=ST-xxx（CAS 登录完成后回调）
         │
         ├─ 1. 校验 CAS 票据，取得身份标识（UID）与 CAS 3.0 属性
-        ├─ 2. 从 CAS 属性取邮箱账号（按 CAS_MAIL_ATTRIBUTE 优先级）
+        ├─ 2. 从认证属性取邮箱账号（按 MAIL_ATTRIBUTE 优先级）
         ├─ 3. 按 MAIL_TARGET 换取一次性免密登录链接：
         │       tencent = 企业邮 get_login_url（约 300 秒有效）
         │       netease = ssoAuthToken -> ssoSign -> 拼 {endpoint}?sso_token=...
@@ -76,7 +76,7 @@ mailcas-go/
 ├── auth.go               # Authenticator 接口与认证协议工厂（可插拔）
 ├── resolver.go           # MailResolver 接口与映射来源工厂（可插拔）
 ├── target.go             # LoginTarget 接口与登录目标工厂（可插拔）
-├── cas_resolver.go       # casAttrResolver：直接从 CAS 3.0 属性取邮箱
+├── attr_resolver.go      # attrResolver：从协议中立的认证属性取邮箱
 ├── cas.go                # CAS 2.0/3.0 ST 票据校验（XML，含 attributes 解析）
 ├── exmail.go             # 腾讯企业邮：gettoken + get_login_url（实现 LoginTarget）
 ├── netease_exmail.go     # 网易企业邮箱：ssoAuthToken + ssoSign + 拼一次性 URL（实现 LoginTarget / targetProber）

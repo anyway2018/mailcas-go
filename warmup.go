@@ -16,8 +16,9 @@ const warmupTimeout = 5 * time.Second
 // （如 300 人同时点登录）叠加刚重启的场景下，tokenCache 的刷新锁会让
 // 所有请求排队等待同一次上游 gettoken，表现为首批用户集体卡顿。
 //
-// 预热策略：登录目标侧 token（目标实现 targetProber 时）。
-// 来源层固定为 CAS 属性直取，无需预热凭据。
+// 预热策略：登录目标侧 token（目标实现 targetProber 时）+
+// 认证中心可达性（与 /readyz、--check-config 共用 checkAuthReady / authProber 逻辑）。
+// 来源层从认证属性直取邮箱，无需预热凭据。
 //
 // 失败处理：预热失败**不阻塞启动**。上游可能暂时不可用、凭据可能尚未生效，
 // 这些都应由运行期请求与 /readyz 探测暴露，而非让服务起不来。
@@ -25,6 +26,12 @@ const warmupTimeout = 5 * time.Second
 func (s *server) warmup(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, warmupTimeout)
 	defer cancel()
+
+	// 认证中心可达性：未实现 authProber 的认证实现会直接判为就绪
+	if ck := s.checkAuthReady(ctx); !ck.OK {
+		s.logger.Warn("启动预热认证中心探测失败（不阻塞启动）",
+			"auth", ck.Name, "err", ck.Detail)
+	}
 
 	// 登录目标侧 token
 	if p, ok := s.target.(targetProber); ok {

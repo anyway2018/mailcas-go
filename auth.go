@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 )
 
 // errNoCredential 表示本次请求未携带认证凭据，调用方应把浏览器重定向到认证中心登录页。
@@ -48,15 +49,64 @@ type credentialDetector interface {
 	HasCredential(r *http.Request) bool
 }
 
-// newAuthenticator 按配置选择认证协议实现。
-// 新增协议（如 OIDC / SAML）只需实现 Authenticator 并在此注册，主流程无需改动。
-func newAuthenticator(cfg *Config, client *http.Client) (Authenticator, error) {
-	switch cfg.AuthProvider {
-	case "cas", "": // 空值兜底为 CAS，兼容未显式配置 AUTH_PROVIDER 的旧部署
+// authProber 是 Authenticator 的**可选**接口：探测认证中心可达性。
+//
+// 用途：/readyz 深度就绪探测、--check-config 部署前自检与启动预热共用同一探测逻辑。
+// 认证实现若依赖可达的认证中心（如 CAS 校验端点、OIDC discovery/JWKS），应实现本接口；
+// 未实现时视为无需探测、直接判为就绪（如前置网关 Header 透传）。
+//
+// 之所以设计为可选接口而非 Authenticator 的必需方法：避免破坏既有第三方实现，
+// 且部分认证方式没有可探测的上游。对标目标层的 targetProber。
+type authProber interface {
+	// probeAuth 主动探测认证中心，返回脱敏后的错误（不得含密钥、票据、code）。
+	// 收到任意 HTTP 响应都算可达，仅连接层失败/超时才算不就绪。
+	probeAuth(ctx context.Context) error
+}
+
+// authFactory 按配置构造认证实现。
+type authFactory func(cfg *Config, client *http.Client) (Authenticator, error)
+
+// authProviders 是认证协议的**唯一注册表**。
+// 新增协议（如 OIDC / SAML / 前置网关 Header 透传）只需实现 Authenticator 并在此登记，
+// config.go 的白名单校验与 newAuthenticator 自动生效，主流程无需改动，
+// 避免「工厂 switch」与「配置白名单」两处漂移。
+var authProviders = map[string]authFactory{
+	"cas": func(cfg *Config, client *http.Client) (Authenticator, error) {
 		return &casAuthenticator{client: client, cfg: cfg}, nil
-	default:
-		return nil, fmt.Errorf("未注册的认证协议: %s", cfg.AuthProvider)
+	},
+}
+
+// isRegisteredAuthProvider 供 loadConfig 的 AUTH_PROVIDER 白名单校验使用。
+// 空值兜底为 cas，兼容未显式配置 AUTH_PROVIDER 的旧部署。
+func isRegisteredAuthProvider(name string) bool {
+	if name == "" {
+		name = "cas"
 	}
+	_, ok := authProviders[name]
+	return ok
+}
+
+// registeredAuthProviderNames 返回已注册协议名（排序后），用于错误提示与文档核对。
+func registeredAuthProviderNames() []string {
+	names := make([]string, 0, len(authProviders))
+	for name := range authProviders {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// newAuthenticator 按配置从注册表构造认证协议实现。
+func newAuthenticator(cfg *Config, client *http.Client) (Authenticator, error) {
+	provider := cfg.AuthProvider
+	if provider == "" {
+		provider = "cas" // 空值兜底为 CAS，兼容旧部署
+	}
+	f, ok := authProviders[provider]
+	if !ok {
+		return nil, fmt.Errorf("未注册的认证协议: %s", provider)
+	}
+	return f(cfg, client)
 }
 
 // casAuthenticator 是 Authenticator 的 CAS 实现。
@@ -84,4 +134,26 @@ func (a *casAuthenticator) Authenticate(ctx context.Context, r *http.Request) (I
 // 纯本地判断，不发起任何网络调用。
 func (a *casAuthenticator) HasCredential(r *http.Request) bool {
 	return r.URL.Query().Get("ticket") != ""
+}
+
+// probeAuth 实现 authProber 接口：探测 CAS 校验端点可达性。
+// 用不带 ticket 的 GET 探测（多数 CAS 会返回 400/500 或错误 XML，但能证明端点可达
+// 且 TLS 握手成功），只要收到 HTTP 响应即视为就绪；连接失败/超时才判为不就绪。
+// 不校验具体响应语义，避免误判 CAS 的各类错误页。错误经 sanitizeReqErr 脱敏。
+func (a *casAuthenticator) probeAuth(ctx context.Context) error {
+	u := a.cfg.CASBaseURL + a.cfg.CASValidatePath
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return errors.New("构造认证中心探测请求失败")
+	}
+	client := a.client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return sanitizeReqErr(err, u)
+	}
+	_ = resp.Body.Close()
+	return nil
 }

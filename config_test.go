@@ -23,7 +23,7 @@ func setValidConfig(t *testing.T) {
 	}
 	for _, k := range []string{
 		"SCHOOL_NAME", "LISTEN_ADDR", "LOGIN_PATH", "CAS_LOGIN_PATH",
-		"CAS_VALIDATE_PATH", "CAS_MAIL_ATTRIBUTE", "MAIL_TARGET",
+		"CAS_VALIDATE_PATH", "MAIL_ATTRIBUTE", "CAS_MAIL_ATTRIBUTE", "MAIL_TARGET", "AUTH_PROVIDER",
 		"HTTP_TIMEOUT_SEC", "TOKEN_CACHE_SKEW_SEC", "LOG_LEVEL",
 		"TRUST_PROXY", "READYZ_CACHE_SEC", "TARGET_URL_ALLOW_HOSTS", "AUDIT_LOG_PATH",
 		"NETEASE_APP_ID", "NETEASE_AUTH_CODE", "NETEASE_ORG_OPEN_ID", "NETEASE_API_BASE",
@@ -41,8 +41,8 @@ func TestLoadConfigValid(t *testing.T) {
 	if cfg.LoginPath != "/login" || cfg.CASLoginPath != "/login" || cfg.CASValidatePath != "/p3/serviceValidate" {
 		t.Fatalf("默认路径不符: %+v", cfg)
 	}
-	if len(cfg.CASMailAttributes) != 2 || cfg.CASMailAttributes[0] != "email" || cfg.CASMailAttributes[1] != "mail" {
-		t.Fatalf("默认 CAS 邮箱属性列表不符: %+v", cfg)
+	if len(cfg.MailAttributes) != 2 || cfg.MailAttributes[0] != "email" || cfg.MailAttributes[1] != "mail" {
+		t.Fatalf("默认邮箱属性列表不符: %+v", cfg)
 	}
 	if cfg.serviceURL() != "https://mailcas.example.edu.cn/login" {
 		t.Fatalf("serviceURL 不符: %s", cfg.serviceURL())
@@ -58,7 +58,7 @@ func TestLoadConfigNoSchoolDefaults(t *testing.T) {
 		"PUBLIC_BASE_URL", "CAS_BASE_URL", "FALLBACK_URL",
 		"EXMAIL_CORPID", "EXMAIL_LOGIN_SECRET",
 		"SCHOOL_NAME", "LISTEN_ADDR", "LOGIN_PATH", "CAS_LOGIN_PATH",
-		"CAS_VALIDATE_PATH", "CAS_MAIL_ATTRIBUTE", "MAIL_TARGET",
+		"CAS_VALIDATE_PATH", "MAIL_ATTRIBUTE", "CAS_MAIL_ATTRIBUTE", "MAIL_TARGET", "AUTH_PROVIDER",
 		"HTTP_TIMEOUT_SEC", "TOKEN_CACHE_SKEW_SEC", "LOG_LEVEL",
 		"TRUST_PROXY", "READYZ_CACHE_SEC", "TARGET_URL_ALLOW_HOSTS", "AUDIT_LOG_PATH",
 		"NETEASE_APP_ID", "NETEASE_AUTH_CODE", "NETEASE_ORG_OPEN_ID", "NETEASE_API_BASE",
@@ -106,19 +106,19 @@ func TestConfigSummaryNoSecret(t *testing.T) {
 	const exmailSecret = "EXMAIL_SECRET_SHOULD_NOT_LEAK"
 
 	cfg := &Config{
-		SchoolName:        "example",
-		PublicBaseURL:     "https://mailcas.example.edu.cn",
-		LoginPath:         "/login",
-		CASBaseURL:        "https://auth.example.edu.cn",
-		CASLoginPath:      "/login",
-		CASValidatePath:   "/serviceValidate",
-		CASMailAttributes: []string{"email", "mail"},
-		ExmailCorpID:      "wwabcdef1234567890",
-		ExmailSecret:      exmailSecret,
-		FallbackURL:       "https://mail.example.edu.cn/",
-		HTTPTimeout:       10 * time.Second,
-		TokenCacheSkew:    200 * time.Second,
-		LogLevel:          "info",
+		SchoolName:      "example",
+		PublicBaseURL:   "https://mailcas.example.edu.cn",
+		LoginPath:       "/login",
+		CASBaseURL:      "https://auth.example.edu.cn",
+		CASLoginPath:    "/login",
+		CASValidatePath: "/serviceValidate",
+		MailAttributes:  []string{"email", "mail"},
+		ExmailCorpID:    "wwabcdef1234567890",
+		ExmailSecret:    exmailSecret,
+		FallbackURL:     "https://mail.example.edu.cn/",
+		HTTPTimeout:     10 * time.Second,
+		TokenCacheSkew:  200 * time.Second,
+		LogLevel:        "info",
 	}
 
 	text := summaryText(cfg)
@@ -223,33 +223,73 @@ func TestNormalizePath(t *testing.T) {
 	}
 }
 
-// TestLoadConfigCASMailAttribute 验证 CAS 邮箱属性列表默认值、自定义与空值拒绝。
-func TestLoadConfigCASMailAttribute(t *testing.T) {
+// TestLoadConfigMailAttribute 验证泛化后的邮箱属性配置：默认值、自定义、
+// 旧别名兼容、正式名优先、空值拒绝与脱敏摘要。
+func TestLoadConfigMailAttribute(t *testing.T) {
 	setValidConfig(t)
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatalf("默认配置应加载成功: %v", err)
 	}
-	if len(cfg.CASMailAttributes) != 2 ||
-		cfg.CASMailAttributes[0] != "email" || cfg.CASMailAttributes[1] != "mail" {
+	if len(cfg.MailAttributes) != 2 ||
+		cfg.MailAttributes[0] != "email" || cfg.MailAttributes[1] != "mail" {
 		t.Fatalf("默认属性列表不符: %+v", cfg)
 	}
 	text := summaryText(cfg)
-	if !strings.Contains(text, "cas_mail_attribute") || !strings.Contains(text, "email,mail") {
-		t.Errorf("summary 缺少 cas_mail_attribute: %s", text)
+	if !strings.Contains(text, "mail_attribute") || !strings.Contains(text, "email,mail") {
+		t.Errorf("summary 缺少 mail_attribute: %s", text)
 	}
 
-	// 自定义属性名
-	t.Setenv("CAS_MAIL_ATTRIBUTE", "mail,user_email")
+	// 正式名自定义
+	t.Setenv("MAIL_ATTRIBUTE", "mail,user_email")
 	cfg, err = loadConfig()
-	if err != nil || len(cfg.CASMailAttributes) != 2 || cfg.CASMailAttributes[1] != "user_email" {
-		t.Fatalf("自定义 CAS_MAIL_ATTRIBUTE 失败: cfg=%+v err=%v", cfg, err)
+	if err != nil || len(cfg.MailAttributes) != 2 || cfg.MailAttributes[1] != "user_email" {
+		t.Fatalf("自定义 MAIL_ATTRIBUTE 失败: cfg=%+v err=%v", cfg, err)
+	}
+
+	// 兼容旧别名 CAS_MAIL_ATTRIBUTE（未设置正式名时生效）
+	t.Setenv("MAIL_ATTRIBUTE", "")
+	t.Setenv("CAS_MAIL_ATTRIBUTE", "user_email,email")
+	cfg, err = loadConfig()
+	if err != nil || len(cfg.MailAttributes) != 2 || cfg.MailAttributes[0] != "user_email" {
+		t.Fatalf("兼容别名 CAS_MAIL_ATTRIBUTE 失败: cfg=%+v err=%v", cfg, err)
+	}
+
+	// 两者同时设置时以正式名 MAIL_ATTRIBUTE 为准
+	t.Setenv("MAIL_ATTRIBUTE", "primary_mail")
+	cfg, err = loadConfig()
+	if err != nil || len(cfg.MailAttributes) != 1 || cfg.MailAttributes[0] != "primary_mail" {
+		t.Fatalf("MAIL_ATTRIBUTE 应优先于兼容别名: cfg=%+v err=%v", cfg, err)
 	}
 
 	// 空属性名列表应拒绝启动
-	t.Setenv("CAS_MAIL_ATTRIBUTE", " , , ")
+	t.Setenv("MAIL_ATTRIBUTE", " , , ")
 	if _, err := loadConfig(); err == nil {
-		t.Fatalf("CAS_MAIL_ATTRIBUTE 为空应拒绝启动")
+		t.Fatalf("MAIL_ATTRIBUTE 为空应拒绝启动")
+	}
+}
+
+// TestLoadConfigAuthProviderRegistry 验证 AUTH_PROVIDER 白名单来自协议注册表。
+func TestLoadConfigAuthProviderRegistry(t *testing.T) {
+	setValidConfig(t)
+	if !isRegisteredAuthProvider("cas") || !isRegisteredAuthProvider("") {
+		t.Fatal("cas 与空值应视为已注册（空值兜底兼容旧部署）")
+	}
+	if isRegisteredAuthProvider("oidc") {
+		t.Fatal("oidc 尚未注册，不应通过白名单")
+	}
+	names := registeredAuthProviderNames()
+	if len(names) == 0 || names[0] != "cas" {
+		t.Fatalf("已注册协议列表应至少包含 cas 且有序: %v", names)
+	}
+
+	t.Setenv("AUTH_PROVIDER", "oidc")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("未注册协议应拒绝启动")
+	}
+	t.Setenv("AUTH_PROVIDER", "cas")
+	if _, err := loadConfig(); err != nil {
+		t.Fatalf("已注册协议 cas 应正常加载: %v", err)
 	}
 }
 

@@ -21,11 +21,13 @@
 
 | 层 | 接口 | 配置项 | 契约测试 |
 | --- | --- | --- | --- |
-| 认证层 | `Authenticator` | `AUTH_PROVIDER` | — |
-| 来源层 | `MailResolver` | 固定 CAS 属性直取（`CAS_MAIL_ATTRIBUTE`） | `runMailResolverContract` |
+| 认证层 | `Authenticator` | `AUTH_PROVIDER`（`authProviders` 注册表） | — |
+| 来源层 | `MailResolver` | 认证属性直取（`MAIL_ATTRIBUTE`） | `runMailResolverContract` |
 | 目标层 | `LoginTarget` | `MAIL_TARGET` | `runLoginTargetContract` |
 
 > **v3.9.0 起来源层固定为 CAS 3.0 属性直取**：企业微信通讯录路线已彻底移除（敏感字段 `biz_mail` 在新老应用均不可服务端静默读取，实测不可行）。`MailResolver` 接口与契约测试保留，便于未来扩展 LDAP/AD 等来源；届时需重新引入来源层选择配置与工厂分支。
+>
+> **v3.9.1 起来源层与认证层协议解耦**：`attrResolver` 只认 `Identity.Attributes`，认证层探测下沉为 `authProber` 可选接口、`AUTH_PROVIDER` 由注册表驱动，新增认证协议不再需要改动就绪探测或配置白名单（见「二、企业侧兼容」第 0 步）。
 
 新增实现的步骤：实现接口 → 注册工厂 → 放宽 `config.go` 白名单 → 跑契约测试。
 详见 `docs/01-开发指南.md`「三层扩展点速查」。
@@ -44,7 +46,7 @@ AD/LDAP 是**目录与账号底座**（存账号、组织、邮箱，校验账�
   由 Entra ID / AD FS / Okta / Keycloak 等 IdP 承担，主流协议为 SAML 2.0 + OIDC，
   **CAS 基本缺席**。
 - **高校侧**：国内统一身份认证大量基于 CAS 二次开发，CAS 3.0 `/p3/serviceValidate`
-  释放工号/姓名/邮箱属性是标配，与本项目 `CAS_MAIL_ATTRIBUTE` 完全对口。
+  释放工号/姓名/邮箱属性是标配，与本项目 `MAIL_ATTRIBUTE` 完全对口。
 
 > 定性结论（行业技术文章与厂商资料的共识，非严格第三方统计）：「企业 SSO 用
 > SAML/OIDC、高校用 CAS、AD/LDAP 是底座」各来源高度一致。
@@ -53,29 +55,30 @@ AD/LDAP 是**目录与账号底座**（存账号、组织、邮箱，校验账�
 而在**认证层**——企业 IdP 说的是 OIDC/SAML，不是 CAS。好消息是
 `Identity{UID, Attributes}` 已中立化、来源层本质是「从属性集合里找含 `@` 的值」，
 因此只要新认证实现把 claims / 断言属性填进 `Identity.Attributes`，
-`casAttrResolver` 与目标层**零改动**即可复用。企业微信 `biz_mail` 路线走不通，
+`attrResolver` 与目标层**零改动**即可复用。企业微信 `biz_mail` 路线走不通，
 本质也是同一道理：企业侧身份/邮箱的权威源在 AD + IdP，而非通讯录敏感字段。
 
 ### 建议迭代顺序（按 ROI / 风险排序）
 
 | 顺序 | 迭代 | 覆盖面 | 成本 / 风险 |
 | --- | --- | --- | --- |
-| 0 | 认证层探测下沉 + 邮箱属性配置泛化 | 地基 | 低 / 低 |
+| 0 | 认证层探测下沉 + 邮箱属性配置泛化 ✅ 已完成（v3.9.1） | 地基 | 低 / 低 |
 | 1 | `headerAuthenticator`（前置网关透传） | 已有 IdP/SSO 网关的企业 | 低 / 中（可信来源） |
 | 2 | `oidcAuthenticator`（Authorization Code + PKCE） | 原生对接企业 IdP | 中 / 中 |
 | 3 | SAML 2.0 或前置网关桥接 | 明确要求 SAML 的对接方 | 高 / 中高 |
 | 4 | `ldapResolver` / AD 兜底 | IdP 不释放邮箱属性时 | 中 / 中（首个第三方依赖） |
 
-**第 0 步：地基（必须先做，零协议改动）**
+**第 0 步：地基 ✅ 已完成（v3.9.1，零协议改动、现有 CAS 部署行为不变）**
 
-1. 把 `readyz.go` 的 `checkCASReady` 下沉为 `Authenticator` 的可选接口 `authProber`
-   （对标目标层 `targetProber`），`/readyz`、`--check-config`、启动预热统一复用；
-   否则每加一种协议都要在就绪探测里硬编码协议细节。
-2. 把 `CAS_MAIL_ATTRIBUTE` 泛化为 `MAIL_ATTRIBUTE`（保留 `CAS_MAIL_ATTRIBUTE`
-   作兼容别名），并把 `casAttrResolver` 更名为中立的 `attrResolver`——它只认
-   `Identity.Attributes`，与 CAS 协议无绑定。
-3. `config.go` 的 `AUTH_PROVIDER` 白名单由单一 `cas` 扩为可注册集合
-   （`newAuthenticator` 的 switch 工厂已是现成注册点）。
+1. `authProber` 可选接口（对标 `targetProber`）：`casAuthenticator.probeAuth` 封装
+   CAS 端点探测，`readyz.go` 的 `checkAuthReady` 只做类型断言，不再硬编码协议 URL；
+   `/readyz`、`--check-config`、启动预热统一复用 `readyChecks` / `checkAuthReady`。
+   未实现该接口的认证实现直接判为就绪。
+2. `MAIL_ATTRIBUTE` 为正式配置名（`CAS_MAIL_ATTRIBUTE` 保留兼容别名、正式名优先）；
+   `Config.MailAttributes` 与 `attr_resolver.go` 的 `attrResolver` 均为协议中立命名，
+   只认 `Identity.Attributes`。
+3. `auth.go` 的 `authProviders` 为唯一注册表，`newAuthenticator` 与 `loadConfig`
+   的 `AUTH_PROVIDER` 白名单共用；新增协议只需登记一个构造函数。
 
 **第 1 步：`headerAuthenticator`（最低成本覆盖企业）**
 
@@ -136,6 +139,7 @@ HTTPS 强制与可信来源校验（Header 透传必需）；K8s/Helm 在多企�
 - [x] 抽象 `Authenticator` / `LoginTarget` 接口，补齐三层扩展点
 - [x] 接口契约测试，第三方实现可自证合规
 - [x] 来源层固定 CAS 3.0 属性直取邮箱，彻底移除企业微信通讯录路线（v3.9.0）
+- [x] 认证层扩展地基：`authProber` 可选接口、`MAIL_ATTRIBUTE` 泛化、`authProviders` 协议注册表（v3.9.1，见「二、企业侧兼容」第 0 步）
 - [x] 目标层实现网易企业邮箱（`neteaseExmailClient`，`MAIL_TARGET=netease`，见下方 P1）
 
 ### 交付
@@ -168,7 +172,7 @@ HTTPS 强制与可信来源校验（Header 透传必需）；K8s/Helm 在多企�
   主流程仍做 `TARGET_URL_ALLOW_HOSTS` 白名单校验。
 - **命名**：`neteaseExmailClient`、配置 `NETEASE_*`，用网易官方英文名 NetEase，
   不使用拼音 `wangyi`。
-- **邮箱来源**：由 CAS 3.0 属性直接释放（`CAS_MAIL_ATTRIBUTE`），腾讯与网易两套目标层共用同一来源层。
+- **邮箱来源**：由 CAS 3.0 属性直接释放（`MAIL_ATTRIBUTE`），腾讯与网易两套目标层共用同一来源层。
 - **可观测性**：实现 `targetProber`，`/readyz` 与启动预热自动探测 `ssoAuthToken`（探测项 `netease`）。
 
 联调结论（真实环境已验证通过）：
@@ -180,19 +184,18 @@ HTTPS 强制与可信来源校验（Header 透传必需）；K8s/Helm 在多企�
 
 ### P2：认证层扩展 — 企业侧兼容主线（Header 透传 / OIDC）
 
-**状态**：接口已就绪，建议按「二、企业侧兼容」的第 0→1→2 步推进；这是兼容企业侧的
-真正门槛，优先级高于来源层扩展。详见第二章。
+**状态**：第 0 步地基已完成（v3.9.1），按「二、企业侧兼容」的第 1→2 步继续；
+这是兼容企业侧的真正门槛，优先级高于来源层扩展。详见第二章。
 
-- **第 0 步地基**：`authProber` 可选接口下沉认证中心可达性探测 + `MAIL_ATTRIBUTE` 泛化
-  + `AUTH_PROVIDER` 可注册白名单，零协议改动、不影响现有 CAS 行为。
-- **Header 透传**：工作量低、生态适配好，前置已有 IdP/SSO 网关时用
+- [x] **第 0 步地基**：`authProber` 下沉认证中心可达性探测、`MAIL_ATTRIBUTE` 泛化、
+  `AUTH_PROVIDER` 注册表，零协议改动、现有 CAS 行为不变。
+- [ ] **Header 透传**：工作量低、生态适配好，前置已有 IdP/SSO 网关时用
   `headerAuthenticator` 即可收工，无需实现完整协议；但必须校验可信来源。
-- **OIDC**：工作量中等、风险低、生态成熟，纯标准库可实现，**企业侧主力**。
-- **SAML**：工作量大、风险中高。XML 签名校验（XMLDSig）、绑定方式适配、
+- [ ] **OIDC**：工作量中等、风险低、生态成熟，纯标准库可实现，**企业侧主力**。
+  登记 `authProviders` 后按需实现 `authProber`（discovery / JWKS 可达性）即可，
+  就绪探测与自检自动复用，无需改动 `readyz.go` 或 `config.go`。
+- [ ] **SAML**：工作量大、风险中高。XML 签名校验（XMLDSig）、绑定方式适配、
   元数据与证书管理都是易错点，优先由前置网关桥接，除非对接方明确要求否则不优先。
-- **配套改造**：`readyz.go` 的 `checkCASReady` 目前直接用 CAS 配置构造探测 URL，
-  仅适用于 CAS 实现。接入新协议时需把「认证中心可达性探测」下沉为
-  `Authenticator` 的可选接口（类似目标层的 `targetProber`），避免在就绪探测里硬编码协议细节。
 
 ### P3：来源层扩展 — LDAP / AD（企业侧条件性兜底，优先级下调）
 

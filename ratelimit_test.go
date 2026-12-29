@@ -290,12 +290,12 @@ func TestFactories(t *testing.T) {
 	})
 
 	t.Run("resolver", func(t *testing.T) {
-		r, err := newMailResolver(&Config{CASMailAttributes: []string{"email"}})
+		r, err := newMailResolver(&Config{MailAttributes: []string{"email"}})
 		if err != nil {
 			t.Fatalf("resolver 应成功: %v", err)
 		}
-		if _, ok := r.(*casAttrResolver); !ok {
-			t.Fatalf("应返回 casAttrResolver，实际 %T", r)
+		if _, ok := r.(*attrResolver); !ok {
+			t.Fatalf("应返回 attrResolver，实际 %T", r)
 		}
 	})
 
@@ -348,7 +348,7 @@ func TestReadyzAllHealthy(t *testing.T) {
 		cfg:      cfg,
 		client:   client,
 		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: []string{"email"}},
+		resolver: &attrResolver{mailAttrs: []string{"email"}},
 		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
 		logger:   newLogger("error"),
 	}
@@ -384,7 +384,7 @@ func TestReadyzUnhealthy(t *testing.T) {
 		cfg:      cfg,
 		client:   client,
 		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: []string{"email"}},
+		resolver: &attrResolver{mailAttrs: []string{"email"}},
 		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: "http://127.0.0.1:1/cgi-bin"},
 		logger:   newLogger("error"),
 	}
@@ -431,7 +431,7 @@ func TestReadyzCacheAvoidsRepeatedUpstreamCalls(t *testing.T) {
 		cfg:      cfg,
 		client:   client,
 		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: []string{"email"}},
+		resolver: &attrResolver{mailAttrs: []string{"email"}},
 		target:   stubTarget{},
 		logger:   newLogger("error"),
 	}

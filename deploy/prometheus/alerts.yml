@@ -64,7 +64,7 @@ groups:
           summary: "邮箱映射失败激增（{{ $labels.school }}）"
           description: >-
             近 5 分钟映射失败速率 {{ $value | printf "%.2f" }} 次/秒。
-            多为 CAS 3.0 属性端点未释放邮箱属性或 CAS_MAIL_ATTRIBUTE 配置不匹配，
+            多为 CAS 3.0 属性端点未释放邮箱属性或 MAIL_ATTRIBUTE 配置不匹配，
             请核对 CAS_VALIDATE_PATH 与 CAS 侧属性释放配置，并结合日志 mail resolve failed 排查。
 
       - alert: MailcasGetLoginURLFailureSpike

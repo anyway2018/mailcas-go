@@ -19,9 +19,10 @@ type MailResolver interface {
 }
 
 // newMailResolver 按配置选择映射实现。
-// 当前固定为 CAS 3.0 属性直取（casAttrResolver），不依赖任何外部通讯录凭据。
+// 当前固定为「认证属性直取」（attrResolver），与具体认证协议无关，
+// 不依赖任何外部通讯录凭据；MailResolver 接口保留供未来扩展其他来源。
 func newMailResolver(cfg *Config) (MailResolver, error) {
-	return &casAttrResolver{
-		mailAttrs: cfg.CASMailAttributes,
+	return &attrResolver{
+		mailAttrs: cfg.MailAttributes,
 	}, nil
 }

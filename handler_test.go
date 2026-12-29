@@ -76,25 +76,25 @@ func TestLoginFlowEndToEnd(t *testing.T) {
 
 	apiBase := mock.URL + "/cgi-bin"
 	cfg := &Config{
-		SchoolName:        "example",
-		PublicBaseURL:     "https://mailcas.example.edu.cn",
-		LoginPath:         "/login",
-		CASBaseURL:        mock.URL,
-		CASLoginPath:      "/p3/login",
-		CASValidatePath:   "/p3/serviceValidate",
-		CASMailAttributes: []string{"email", "mail"},
-		ExmailCorpID:      "ww_exmail",
-		ExmailSecret:      "s2",
-		FallbackURL:       "https://mail.example.edu.cn/",
-		HTTPTimeout:       5 * time.Second,
-		TokenCacheSkew:    200 * time.Second,
+		SchoolName:      "example",
+		PublicBaseURL:   "https://mailcas.example.edu.cn",
+		LoginPath:       "/login",
+		CASBaseURL:      mock.URL,
+		CASLoginPath:    "/p3/login",
+		CASValidatePath: "/p3/serviceValidate",
+		MailAttributes:  []string{"email", "mail"},
+		ExmailCorpID:    "ww_exmail",
+		ExmailSecret:    "s2",
+		FallbackURL:     "https://mail.example.edu.cn/",
+		HTTPTimeout:     5 * time.Second,
+		TokenCacheSkew:  200 * time.Second,
 	}
 	client := newHTTPClient(cfg.HTTPTimeout)
 	srv := &server{
 		cfg:      cfg,
 		client:   client,
 		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: cfg.CASMailAttributes},
+		resolver: &attrResolver{mailAttrs: cfg.MailAttributes},
 		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
 		metrics:  newMetrics(),
 		logger:   newLogger("error"),
@@ -246,23 +246,23 @@ func TestLoginFlowExmailFailure(t *testing.T) {
 
 	apiBase := mock.URL + "/cgi-bin"
 	cfg := &Config{
-		PublicBaseURL:     "https://mailcas.example.edu.cn",
-		LoginPath:         "/login",
-		CASBaseURL:        mock.URL,
-		CASValidatePath:   "/serviceValidate",
-		CASMailAttributes: []string{"email"},
-		ExmailCorpID:      "ww_exmail",
-		ExmailSecret:      "s2",
-		FallbackURL:       "https://mail.example.edu.cn/",
-		HTTPTimeout:       5 * time.Second,
-		TokenCacheSkew:    200 * time.Second,
+		PublicBaseURL:   "https://mailcas.example.edu.cn",
+		LoginPath:       "/login",
+		CASBaseURL:      mock.URL,
+		CASValidatePath: "/serviceValidate",
+		MailAttributes:  []string{"email"},
+		ExmailCorpID:    "ww_exmail",
+		ExmailSecret:    "s2",
+		FallbackURL:     "https://mail.example.edu.cn/",
+		HTTPTimeout:     5 * time.Second,
+		TokenCacheSkew:  200 * time.Second,
 	}
 	client := newHTTPClient(cfg.HTTPTimeout)
 	srv := &server{
 		cfg:      cfg,
 		client:   client,
 		auth:     &casAuthenticator{client: client, cfg: cfg},
-		resolver: &casAttrResolver{mailAttrs: cfg.CASMailAttributes},
+		resolver: &attrResolver{mailAttrs: cfg.MailAttributes},
 		target:   &exmailClient{client: client, cfg: cfg, cache: &tokenCache{}, apiBase: apiBase},
 		metrics:  newMetrics(),
 		logger:   newLogger("error"),

@@ -93,7 +93,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.metrics.observeStage("authenticate", time.Since(start).Milliseconds())
 	uid := identity.UID
 
-	// 第二步：从 CAS 3.0 属性解析邮箱登录账号
+	// 第二步：从认证属性解析邮箱登录账号
 	stageStart := time.Now()
 	info, err := s.resolver.Resolve(ctx, identity)
 	s.metrics.observeStage("resolve", time.Since(stageStart).Milliseconds())

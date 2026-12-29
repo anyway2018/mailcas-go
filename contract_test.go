@@ -134,12 +134,12 @@ func runMailResolverContract(t *testing.T, c mailResolverContract) {
 	})
 }
 
-// TestMailResolverContract_CASAttr 对 casAttrResolver 执行契约检查。
-func TestMailResolverContract_CASAttr(t *testing.T) {
+// TestMailResolverContract_Attr 对 attrResolver 执行契约检查。
+func TestMailResolverContract_Attr(t *testing.T) {
 	runMailResolverContract(t, mailResolverContract{
-		name: "casAttrResolver",
+		name: "attrResolver",
 		newResolver: func(t *testing.T) MailResolver {
-			return &casAttrResolver{mailAttrs: []string{"email", "mail"}}
+			return &attrResolver{mailAttrs: []string{"email", "mail"}}
 		},
 		valid:    Identity{UID: "24548", Attributes: map[string]string{"email": "shi@example.edu.cn"}},
 		wantMail: "shi@example.edu.cn",

@@ -25,9 +25,12 @@ type Config struct {
 
 	MailTarget string // 登录目标，支持 "tencent"（腾讯企业邮）与 "netease"（网易企业邮箱）
 
-	AuthProvider string // 身份认证协议，支持 "cas"；预留 oidc / saml
+	AuthProvider string // 身份认证协议，已注册项见 authProviders
 
-	CASMailAttributes []string // 候选邮箱属性名，按优先级尝试（大小写不敏感）
+	// MailAttributes 是认证中心释放的属性中承载邮箱的候选属性名（按优先级、大小写不敏感）。
+	// 由 MAIL_ATTRIBUTE 配置，兼容旧别名 CAS_MAIL_ATTRIBUTE；与具体认证协议无关，
+	// 只要认证实现把属性填进 Identity.Attributes 即可复用来源层。
+	MailAttributes []string
 
 	ExmailCorpID string // 腾讯企业邮 corpid（仅 MAIL_TARGET=tencent 需要）
 	ExmailSecret string // 企业邮 login_secret（用于 get_login_url，仅 MAIL_TARGET=tencent 需要）
@@ -81,25 +84,27 @@ func (c *Config) casLoginRedirect() string {
 // 任何必填项缺失或非法值都会返回错误，调用方据此 fail fast 拒绝启动。
 func loadConfig() (*Config, error) {
 	cfg := &Config{
-		SchoolName:        getEnv("SCHOOL_NAME", ""),
-		ListenAddr:        getEnv("LISTEN_ADDR", ":8080"),
-		PublicBaseURL:     strings.TrimRight(getEnv("PUBLIC_BASE_URL", ""), "/"),
-		LoginPath:         normalizePath(getEnv("LOGIN_PATH", "/login")),
-		CASBaseURL:        strings.TrimRight(getEnv("CAS_BASE_URL", ""), "/"),
-		CASLoginPath:      normalizePath(getEnv("CAS_LOGIN_PATH", "/login")),
-		CASValidatePath:   normalizePath(getEnv("CAS_VALIDATE_PATH", "/p3/serviceValidate")),
-		MailTarget:        strings.ToLower(getEnv("MAIL_TARGET", "tencent")),
-		AuthProvider:      strings.ToLower(getEnv("AUTH_PROVIDER", "cas")),
-		CASMailAttributes: parseAttrList(getEnv("CAS_MAIL_ATTRIBUTE", "email,mail")),
-		ExmailCorpID:      getEnv("EXMAIL_CORPID", ""),
-		ExmailSecret:      getEnv("EXMAIL_LOGIN_SECRET", ""),
-		NeteaseAppID:      getEnv("NETEASE_APP_ID", ""),
-		NeteaseAuthCode:   getEnv("NETEASE_AUTH_CODE", ""),
-		NeteaseOrgOpenID:  getEnv("NETEASE_ORG_OPEN_ID", ""),
-		NeteaseAPIBase:    strings.TrimRight(getEnv("NETEASE_API_BASE", ""), "/"),
-		FallbackURL:       getEnv("FALLBACK_URL", ""),
-		LogLevel:          strings.ToLower(getEnv("LOG_LEVEL", "info")),
-		AuditLogPath:      getEnv("AUDIT_LOG_PATH", ""),
+		SchoolName:      getEnv("SCHOOL_NAME", ""),
+		ListenAddr:      getEnv("LISTEN_ADDR", ":8080"),
+		PublicBaseURL:   strings.TrimRight(getEnv("PUBLIC_BASE_URL", ""), "/"),
+		LoginPath:       normalizePath(getEnv("LOGIN_PATH", "/login")),
+		CASBaseURL:      strings.TrimRight(getEnv("CAS_BASE_URL", ""), "/"),
+		CASLoginPath:    normalizePath(getEnv("CAS_LOGIN_PATH", "/login")),
+		CASValidatePath: normalizePath(getEnv("CAS_VALIDATE_PATH", "/p3/serviceValidate")),
+		MailTarget:      strings.ToLower(getEnv("MAIL_TARGET", "tencent")),
+		AuthProvider:    strings.ToLower(getEnv("AUTH_PROVIDER", "cas")),
+		// MAIL_ATTRIBUTE 为泛化后的正式名称，CAS_MAIL_ATTRIBUTE 保留为兼容别名；
+		// 两者同时设置时以 MAIL_ATTRIBUTE 为准。
+		MailAttributes:   parseAttrList(getEnv("MAIL_ATTRIBUTE", getEnv("CAS_MAIL_ATTRIBUTE", "email,mail"))),
+		ExmailCorpID:     getEnv("EXMAIL_CORPID", ""),
+		ExmailSecret:     getEnv("EXMAIL_LOGIN_SECRET", ""),
+		NeteaseAppID:     getEnv("NETEASE_APP_ID", ""),
+		NeteaseAuthCode:  getEnv("NETEASE_AUTH_CODE", ""),
+		NeteaseOrgOpenID: getEnv("NETEASE_ORG_OPEN_ID", ""),
+		NeteaseAPIBase:   strings.TrimRight(getEnv("NETEASE_API_BASE", ""), "/"),
+		FallbackURL:      getEnv("FALLBACK_URL", ""),
+		LogLevel:         strings.ToLower(getEnv("LOG_LEVEL", "info")),
+		AuditLogPath:     getEnv("AUDIT_LOG_PATH", ""),
 	}
 
 	// 数值项解析
@@ -155,10 +160,9 @@ func loadConfig() (*Config, error) {
 	default:
 		return nil, fmt.Errorf("不支持的 MAIL_TARGET=%q，仅支持 tencent / netease", cfg.MailTarget)
 	}
-	switch cfg.AuthProvider {
-	case "cas":
-	default:
-		return nil, fmt.Errorf("不支持的 AUTH_PROVIDER=%q，目前仅支持 cas（OIDC / SAML 扩展分析见 ROADMAP.md）", cfg.AuthProvider)
+	if !isRegisteredAuthProvider(cfg.AuthProvider) {
+		return nil, fmt.Errorf("不支持的 AUTH_PROVIDER=%q，已注册协议：%s（扩展分析见 ROADMAP.md）",
+			cfg.AuthProvider, strings.Join(registeredAuthProviderNames(), " / "))
 	}
 
 	// 必填项校验：缺失则启动失败（fail fast），避免带着空密钥或误连默认学校上线。
@@ -219,9 +223,9 @@ func loadConfig() (*Config, error) {
 		return nil, fmt.Errorf("LOGIN_PATH 不能为内建端点 %s", cfg.LoginPath)
 	}
 
-	// 邮箱属性名校验：来源层固定从 CAS 3.0 属性直取
-	if len(cfg.CASMailAttributes) == 0 {
-		return nil, fmt.Errorf("CAS_MAIL_ATTRIBUTE 不能为空，请指定 CAS 中承载邮箱的属性名（如 email）")
+	// 邮箱属性名校验：来源层从认证属性直取（CAS 场景为 CAS 3.0 属性端点）
+	if len(cfg.MailAttributes) == 0 {
+		return nil, fmt.Errorf("MAIL_ATTRIBUTE 不能为空，请指定认证中心释放的邮箱属性名（如 email；兼容旧别名 CAS_MAIL_ATTRIBUTE）")
 	}
 	if !isValidLogLevel(cfg.LogLevel) {
 		return nil, fmt.Errorf("不支持的 LOG_LEVEL=%q", cfg.LogLevel)
@@ -230,7 +234,7 @@ func loadConfig() (*Config, error) {
 	return cfg, nil
 }
 
-// parseAttrList 解析逗号分隔的 CAS 属性名候选列表，去空白、去空项、去重（保留顺序）。
+// parseAttrList 解析逗号分隔的属性名/域名候选列表，去空白、去空项、去重（保留顺序）。
 func parseAttrList(s string) []string {
 	var out []string
 	seen := make(map[string]bool)
@@ -323,7 +327,7 @@ func (c *Config) summary() []any {
 		"auth_provider", c.AuthProvider,
 		"cas_login", c.CASBaseURL + c.CASLoginPath,
 		"cas_validate", c.CASBaseURL + c.CASValidatePath,
-		"cas_mail_attribute", strings.Join(c.CASMailAttributes, ","),
+		"mail_attribute", strings.Join(c.MailAttributes, ","),
 		"mail_target", c.MailTarget,
 		"fallback_url", c.FallbackURL,
 		"http_timeout", c.HTTPTimeout.String(),

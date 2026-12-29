@@ -1,5 +1,48 @@
 # 变更记录
 
+## v3.9.1 — 认证层扩展地基（零协议改动，现有 CAS 部署行为不变）
+
+> 承接 `ROADMAP.md`「二、企业侧兼容」第 0 步：为后续接入 OIDC / SAML / 前置网关
+> Header 透传铺路，本版**不新增认证协议、不改变 CAS 登录链路、不引入第三方依赖**。
+> 现有 `.env` 无需改动即可继续使用；仅建议把 `CAS_MAIL_ATTRIBUTE` 逐步迁移为
+> `MAIL_ATTRIBUTE`（旧别名保留兼容，两者同时设置时以正式名为准）。
+
+### 认证中心可达性探测下沉（authProber）
+
+- `auth.go` 新增可选接口 `authProber`；`casAuthenticator.probeAuth` 封装原有的
+  「不带 ticket 的 GET 探测 CAS 校验端点」逻辑（收到任意 HTTP 响应即就绪，
+  连接失败/超时才判不就绪，错误经 `sanitizeReqErr` 脱敏）。
+- `readyz.go` 删除硬编码 CAS URL 的 `checkCASReady`，改为通用 `checkAuthReady`：
+  通过类型断言调用 `authProber`，未实现的认证实现直接判为就绪（与 `checkTargetReady`
+  对 `targetProber` 的处理对称）。`/readyz`、`--check-config`、启动预热统一复用
+  `readyChecks` / `checkAuthReady`；`warmup.go` 新增认证中心探测（失败仅 WARN、不阻塞启动）。
+
+### 邮箱属性配置与来源层命名泛化
+
+- 正式配置名改为 `MAIL_ATTRIBUTE`，`CAS_MAIL_ATTRIBUTE` 保留为兼容别名；
+  `Config.CASMailAttributes` → `MailAttributes`，`summary()` 摘要键
+  `cas_mail_attribute` → `mail_attribute`。
+- `cas_resolver.go` → `attr_resolver.go`，`casAttrResolver` → `attrResolver`：
+  只认协议中立的 `Identity.Attributes`，错误提示同步泛化为「认证属性/认证响应」，
+  CAS 场景仍给出 `CAS_VALIDATE_PATH` 指向 CAS 3.0 属性端点的排查指引。
+
+### AUTH_PROVIDER 协议注册表
+
+- `auth.go` 新增唯一注册表 `authProviders`（当前仅 `cas`）与
+  `isRegisteredAuthProvider` / `registeredAuthProviderNames` / `newAuthenticator` 工厂。
+  `config.go` 的白名单校验改为查表，消除「工厂 switch」与「配置白名单」两处漂移；
+  新增协议只需登记一个 `authFactory` 构造函数。错误提示改为列出已注册协议。
+
+### 验证与文档
+
+- 新增 `auth_test.go`（注册表、空值兜底、`probeAuth` 可达/不可达/ctx 取消、
+  `checkAuthReady` 跳过非 prober 与失败透传、`readyz` 使用 `authProber`）；
+  更新 `config_test.go`（默认值、正式名、别名兼容、正式名优先、空值拒绝、注册表白名单）
+  及全部引用旧命名的测试。
+- 同步 `.env.example`、`.env.tencent.example`、`README.md`、`ROADMAP.md`（第 0 步标记完成）、
+  `docs/00`、`docs/01`、`docs/02`、`docs/03`、`docs/04`、`deploy/prometheus/alerts.yml`。
+- `gofmt -l .` 无输出、`go vet ./...`、`go test -race ./...` 全绿。
+
 ## 文档修订（不升版本）— 明确企业侧兼容迭代顺序 + 同机双实例分流
 
 > 仅文档与配置模板修订，代码、默认值与版本号均不变（仍为 v3.9.0）。
